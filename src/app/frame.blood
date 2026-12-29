@@ -19,10 +19,11 @@ pub fn App.update(mut a: App, dt: f32) {
     if a.homing >= 0.0 { a.homing += dt; if a.homing > HOMING { a.homing = -1.0 } }
     let blow = a.act == "strike"
     let free = a.u >= 1.0 && !a.title && a.paper == 0 && a.film == "" && a.homing < 0.0
-    let want = if free && a.game.pod && a.died < 0.0 && !blow { 1.0f32 } else { 0.0f32 }
-    a.hand.up += (want - a.hand.up) * std.f32.min(dt * 5.0, 1.0)
+    // it is on its way up before the last of the terminal has gone, and sinks out of sight as the terminal comes back
+    let come = free || a.live && a.going > 0 && a.u > 0.84 && !a.title && a.film == ""
+    a.hand.up = if come && a.game.pod && a.died < 0.0 && !blow { std.f32.min(a.hand.up + dt / 0.70, 1.0) } else { std.f32.max(a.hand.up - dt / 0.32, 0.0) }
     // in front of the wizard he has the sword out as well, and does not get to put it away again if he has used it
-    let drawn = if free && a.at_room == world.CAVERN && !a.game.won && (blow || a.game.stand == story.FACE && a.died < 0.0) { 1.0f32 } else { 0.0f32 }
+    let drawn = if come && a.at_room == world.CAVERN && !a.game.won && (blow || a.game.stand == story.FACE && a.died < 0.0) { 1.0f32 } else { 0.0f32 }
     a.blade += (drawn - a.blade) * std.f32.min(dt * (if drawn > 0.0 { 4.0f32 } else { 6.0f32 }), 1.0)
     if blow && a.loose() && a.u >= 1.0 { a.lunge(dt) }
     a.paper_up += ((if a.paper != 0 { 1.0f32 } else { 0.0f32 }) - a.paper_up) * std.f32.min(dt * 7.0, 1.0)
@@ -219,7 +220,7 @@ fn App.compose(mut a: App) {
         let pose = if blow { tui.Pose.Strike } else if moving { tui.Pose.Walk } else if face { tui.Pose.Duel } else if a.at_room == world.CAVERN && g.stand == story.COVER && !g.won { tui.Pose.Crouch } else if a.act == "knock" && a.act_t < 1.2 { tui.Pose.Knock } else { tui.Pose.Stand }
         tui.hero(mut a.page, tui.Hero {
             x: p.x, y: p.y, tall: p.tall, z: p.z, flip: p.flip, pose, step: if moving { a.walked * 1.9 } else { a.act_t }
-            pod: g.pod, warm: g.warm, sword: !g.wedged, flare: if a.going != 0 { world.clamp01(1.0 - std.f32.abs(a.u - 0.12) * 9.0) } else { 0.0 }
+            pod: g.pod, warm: g.warm, sword: !g.wedged && !(a.act == "gate" && a.act_t < 2.2), flare: if a.going != 0 { world.clamp01(1.0 - std.f32.abs(a.u - 0.12) * 9.0) } else { 0.0 }
         })
     }
     a.page.shy = false
@@ -949,7 +950,7 @@ fn App.reach_out(a: App, mut out: [u32], wide: u64, high: u64) {
     let doing = if a.act == "thaw" || a.act == "refill" { world.smooth(0.0, 0.5, a.act_t) * world.smooth(2.6, 1.8, a.act_t) } else { 0.0 }
     let size = std.f32.min(h * 0.74, wide.to_f32() * 0.80) * (1.0 + 0.125 * doing)
     let dx = std.f32.sin(a.walked * 4.8) * 0.010 * gait - 0.13 * doing
-    let dy = std.f32.abs(std.f32.sin(a.walked * 4.8)) * 0.014 * gait + std.f32.sin(a.time * 1.3) * 0.004 - 0.06 * doing + (1.0 - a.hand.up) * 0.75
+    let dy = std.f32.abs(std.f32.sin(a.walked * 4.8)) * 0.014 * gait + std.f32.sin(a.time * 1.3) * 0.004 - 0.06 * doing + (1.0 - world.smooth(0.0, 1.0, a.hand.up)) * 0.75
     let tint = a.tint()
     let warm = if a.act == "thaw" && !a.game.warm { world.smooth(1.6, 0.2, a.act_t) } else if a.act == "refill" { world.smooth(0.4, 2.4, a.act_t) } else if a.game.warm { 0.92 + 0.08 * std.f32.sin(a.time * 2.2) * std.f32.sin(a.time * 5.1) } else { 0.0 }
     a.hand.draw(wide.to_f32() - size * 0.90 + dx * h, h - size * 0.76 + dy * h, size, warm, tint, mut out, wide, high)

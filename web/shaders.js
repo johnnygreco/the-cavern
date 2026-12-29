@@ -290,12 +290,14 @@ void over(inout vec4 c, float d, vec3 ink, float px) {
   float k = smoothstep(px, -px, d);
   c = mix(c, vec4(ink, 1), k);
 }
-void stitched(inout Skin s, inout float metal) {
+void stitched(inout Skin s, inout float metal, inout vec3 lit) {
   vec3 p = vQ;
   float px = max(length(fwidth(p.xy)) * .7, 1e-5), front = smoothstep(0., .03, p.z);
   vec4 c = vec4(0);
   if (uStitch == 1) {
     s.a *= mix(vec3(.022, .31, .34), vec3(.30, .55, .62), smoothstep(-.34, -.50, p.y) * .7);
+    vec2 to = normalize(INTO(uEye - vP)).xy * vec2(.110, .062);
+    float hot = max(uFlare.r - 1.6, 0.) * .42;
     for (int i = 0; i < 4; i++) {
       vec2 e = i == 0   ? vec2(-.172, .170)
                : i == 1 ? vec2(.158, .170)
@@ -309,8 +311,13 @@ void stitched(inout Skin s, inout float metal) {
       float w = q.x / .148, edge = (abs(q.y) - .071 * (1. - w * w)) / sqrt(1. + .92 * w * w), lid = edge + .0050;
       over(c, max(edge - .0085, abs(q.x) - .154), ink, px);
       over(c, lid, vec3(.82, .84, .84), px);
+      // they follow whoever looks, and burn when the scepter does
+      q -= to;
       over(c, max(length(q) - .060, lid), ink, px);
-      over(c, max(length(q - vec2(-.019, .017)) - .021, lid), vec3(.86, .22, .80), px);
+      float iris = max(length(q - vec2(-.019, .017)) - .021, lid);
+      over(c, iris, vec3(.86, .22, .80), px);
+      lit += vec3(1., .16, .86) * smoothstep(px, -px, iris) * front * hot;
+      lit += vec3(.30, .03, .27) * exp(-max(length(q) - .02, 0.) * 34.) * step(lid, 0.) * front * hot;
     }
   } else {
     s.a *= mix(vec3(.020, .27, .30), vec3(.010, .09, .12), smoothstep(.622, .612, p.y - p.z * .10));
@@ -409,7 +416,8 @@ void main() {
   s.a *= 1. + (n1 - .5) * uWear.x * 1.6;
   s.r *= 1. + (n1 - .5) * uWear.w;
 #if defined(MOVES) && !defined(ICE)
-  if (uStitch > 0) stitched(s, metal);
+  vec3 lit = vec3(0);
+  if (uStitch > 0) stitched(s, metal, lit);
 #endif
   s.n = BACK(s.n);
   if (uWear.y > 0.) {
@@ -523,6 +531,9 @@ void main() {
   c += E * uSheen.rgb * pow(1. - nv, 3.) * .25;
 #endif
   c += spec + gloss + uEmit;
+#if defined(MOVES) && !defined(ICE)
+  c += lit;
+#endif
 #ifdef SPARK
   {
     vec3 q = P * 210.;
@@ -1208,7 +1219,8 @@ void main() {
   float least = 1.1 * uPx * length(uEye - p), w = max(iB.w, least);
   vX = s;
   vK = iA.w * mix(1., iB.w / w, .6);
-  w *= 3.4;
+  // where it comes straight at the eye it is thin, and not a row of tiles
+  w *= 3.4 * mix(.28, 1., smoothstep(.05, .55, length(cross(d, normalize(uEye - p)))));
   gl_Position = uVP * vec4(p + side * s * w + d * (t * 2. - 1.) * w * .12, 1);
 }
 `;

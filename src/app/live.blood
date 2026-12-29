@@ -144,6 +144,9 @@ fn App.behave(mut a: App, dt: f32) {
     }
 }
 
+/// How much of the light of the cavern he has drawn into the scepter: all of it by the third pulse.
+fn App.dread(a: App) -> f32 { if a.at_room == world.CAVERN && !a.title && !a.gone() { world.smooth(0.0, 0.60, a.mien.aim) } else { 0.0 } }
+
 // ---- the sword ----------------------------------------------------------------------------------
 
 /// Where it bites: the hem of the robe, on the side he comes from.
@@ -365,7 +368,7 @@ fn Shot.strand(mut s: Shot, from: world.P3, to: world.P3, eye: world.P3, part: f
         let loose = std.f32.sin(world.clamp01(u) * std.f32.PI)
         let wide = l * 0.034 * (0.25 + loose)
         let j = from.add(d.mul(u)).add(side.mul((hash(seed + i * 3) - 0.5) * wide + std.f32.sin(u * 9.0 + hash(seed) * 6.0) * wide * 0.5)).add(up.mul((hash(seed + i * 5 + 900) - 0.5) * wide))
-        let w = 0.020 + 0.004 * std.f32.max(j.sub(eye).length() - 3.0, 0.0)
+        let w = (0.020 + 0.004 * std.f32.max(j.sub(eye).length() - 3.0, 0.0)) * world.clamp01(0.20 + bright)
         P3put(mut s.bolts, last)
         s.bolts.push(bright)
         P3put(mut s.bolts, j)
@@ -399,6 +402,8 @@ fn App.shine(a: App, mut s: Shot, room: u64) -> world.P3 {
         let l = lamp
         let k: f32 = 1.0
         if l.kind != world.Glow.Sun && (room == world.KITCHEN) || (room == world.TUNNEL && l.at.z > -8.0 && l.cast) || (room == world.MOUTH && l.cast && l.kind == world.Glow.Point) || (room == world.GATE && l.cast && l.kind == world.Glow.Point) { k = flicker(t, if room == world.KITCHEN { 0.16 } else { 0.07 }) }
+        // it all goes into the stone when he makes ready
+        if room == world.CAVERN { k = 1.0 - 0.62 * a.dread() }
         if l.set == 1 {
             if room == world.CAVERN { if a.gone() { continue }; k = a.mien.glow; l.at = a.stone_now() }
             if room == world.FURNACE { k = 0.92 + 0.10 * std.f32.sin(t * 1.7) + (if a.act == "refill" && a.act_t < 3.0 { std.f32.sin(a.act_t / 3.0 * std.f32.PI) * 1.6 } else { 0.0 }); flare = l.tint.mul(k / 1.257) }
@@ -490,13 +495,13 @@ pub fn App.scene_now(mut a: App, wide: f32, high: f32) {
     // ---- what he does
     let hand = a.grip(cam)
     if heat > 0.01 && a.hand.up > 0.02 { s.light(glowing(hand.at.add(cam.ahead.mul(0.16)).add(cam.up.mul(0.05)), a.torch().mul(heat * world.clamp01(a.hand.up)), 0.05, 0.30), 1.0) }
-    if g.pod && !a.title && a.hand.up > 0.02 && a.u >= 1.0 {
+    if g.pod && !a.title && a.hand.up > 0.02 {
         s.put(HAND, hand, -1.0, zero(), 1.0)
         s.put(POD, hand, -1.0, v3(7.0, 2.5, 1.25).mul(heat), 1.0)
         // heat makes the air above it move
         if (a.act == "thaw" || a.act == "refill") && a.act_t < 2.6 { s.steam(hand.at.add(cam.ahead.mul(0.18)), v3(0.0, 0.04, 0.0), 0.36, 0.13, 14, v3(0.34, 0.28, 0.26), 0.16 * world.smooth(0.2, 0.8, a.act_t) * world.smooth(2.6, 1.6, a.act_t), 0.7, t) }
     }
-    if a.blade > 0.02 && a.u >= 1.0 && !a.title && a.film == "" {
+    if a.blade > 0.02 && !a.title && a.film == "" {
         let fist = a.brand(cam)
         // held in front of the eye until it is let go at him: then it has to get stuck in something
         let how: f32 = if a.act == "strike" && a.act_t > 0.30 { 2.0 } else { 1.0 }
@@ -545,10 +550,10 @@ pub fn App.scene_now(mut a: App, wide: f32, high: f32) {
     o[17] = 2.0 / (high * cam.sy)
     o[18] = 2.0 * cam.cx / wide - 1.0
     o[19] = 1.0 - 2.0 * cam.cy / high
-    o[21] = if a.bolt >= 0.0 && a.bolt < 0.35 { (1.0 - a.bolt / 0.35) * 0.55 } else { 0.0 }
+    o[21] = if a.bolt >= 0.0 && a.bolt < 0.35 { (1.0 - a.bolt / 0.35) * 0.30 } else { 0.0 }
     o[22] = if a.died > 0.35 && !a.game.by_fall { world.clamp01((a.died - 0.35) / 3.0) } else { 0.0 }
     set3(mut o, 23, flare)
-    o[26] = a.shared(GAIN) * a.eyelids()
+    o[26] = a.shared(GAIN) * a.eyelids() * (1.0 - 0.42 * a.dread())
     set3(mut o, 27, ember)
     // a cut within a film is a cut, and what the lens does not have sharp is not
     let (focus, lens) = a.blur()
@@ -619,7 +624,7 @@ fn App.grip(a: App, cam: pano.Camera) -> world.Pose {
     // held at the same corner of the view whatever its shape
     let aside = std.f32.min(cam.cx * cam.sx - 0.60, 0.44)
     let x = 0.17 + 0.30 * aside + std.f32.sin(a.walked * 4.8) * 0.006 * gait - 0.09 * doing - std.f32.clamp(a.turn_x, -1.0, 1.0) * 0.012
-    let y = -0.172 - 0.30 * (half - 0.559) - std.f32.abs(std.f32.sin(a.walked * 4.8)) * 0.008 * gait + std.f32.sin(a.time * 1.3) * 0.0022 + 0.05 * doing - (1.0 - a.hand.up) * 0.34
+    let y = -0.172 - 0.30 * (half - 0.559) - std.f32.abs(std.f32.sin(a.walked * 4.8)) * 0.008 * gait + std.f32.sin(a.time * 1.3) * 0.0022 + 0.05 * doing - (1.0 - world.smooth(0.0, 1.0, a.hand.up)) * 0.36
     let z = -0.52 - 0.10 * doing
     let q = world.stood(v3(x, y, z)).about(v3(0.0, 0.0, 1.0), 0.20).about(v3(1.0, 0.0, 0.0), 0.34).about(v3(0.0, 1.0, 0.0), 0.16 + 0.38).about(v3(1.0, 0.0, 0.0), 0.34)
     world.Pose { x: cam.right, y: cam.up, z: cam.ahead.mul(-1.0), at: cam.at }.with(q)
@@ -761,7 +766,7 @@ fn App.floodgate(a: App, mut s: Shot) {
         s.steam(world.WHEEL.add(v3(0.2, 0.1, 0.1)), v3(0.0, 0.05, 0.12), 0.8, 0.30, 18, v3(0.34, 0.38, 0.40), 0.22 * world.smooth(3.4, 1.8, a.act_t), 0.55, a.time)
         for i in 0..26u64 { let q = a.act_t * 1.2 - hash(i) * 1.6; if q > 0.0 && q < 0.6 { s.card(0.0, world.WHEEL.add(v3(0.08 + 0.34 * hash(i * 3), 0.05 - 4.9 * q * q * 0.6, 0.10)), 0.008, 2.2, v3(0.30, 0.52, 0.60), 0.0, 0.0, 0.0) } }
     }
-    if g.wedged && (!g.open || a.act == "gate" && a.act_t < 3.2) {
+    if g.wedged || a.act == "gate" && a.act_t < 3.2 {
         let slide = if a.act == "wedge" { 1.0 - world.smooth(0.0, 0.45, a.act_t) } else { 0.0 }
         s.thing(SWORD, hub.with(world.stood(v3(-0.22, -0.52 - 0.5 * slide, 0.055 + 0.25 * slide)).about(z, -0.42)), 1.0, zero())
     }
@@ -839,6 +844,10 @@ fn App.cavern(a: App, mut s: Shot, cam: pano.Camera) {
     s.card(0.0, at, 0.16 + 0.07 * std.f32.min(q, 5.0), 1.0, v3(0.40, 0.07, 0.36).mul(q), 0.0, 0.0, 0.0)
     s.card(0.0, at, 0.7 + 0.25 * std.f32.min(q, 5.0), 1.0, v3(0.045, 0.008, 0.042).mul(q), 0.0, 0.0, 0.0)
     s.steam(base.at.add(v3(0.0, -0.62, 0.0)), v3(0.0, -0.1, 0.0), -0.95, 0.55, 16, v3(0.10, 0.20, 0.27), 0.10, 0.17, t)
+    // the cold light behind him draws his edge for whoever looks
+    let past = base.at.sub(cam.at)
+    let off = v3(past.x, 0.0, past.z).unit()
+    s.light(glowing(base.at.add(off.mul(0.85)).add(v3(off.z * -0.55, 0.85, off.x * 0.55)), v3(4.6, 15.0, 20.0), 0.06, 0.0), 1.0)
     let d = g.duel
     // sparks gather in the stone as he charges it
     if d.phase == story.Phase.Charge || d.phase == story.Phase.Rapid {
