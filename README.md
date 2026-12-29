@@ -4,6 +4,8 @@
 
 A text adventure, and the place it is about.
 
+Inspired by the game Josh plays in *Big* (1988).
+
 You are an apprentice blacksmith. One furnace, deep in the mountain, heats every stove in the valley. Right above it lives
 a wizard who is made of ice, and this winter he got tired of dripping: he came downstairs and blew it out. Your sister
 Nell went up with the ice dwarfs to mend it. That was nine days ago, and the only word from her since is knocking in the
