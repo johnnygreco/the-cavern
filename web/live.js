@@ -369,9 +369,16 @@ export class Live {
       depth: false,
       stencil: false,
       powerPreference: "high-performance",
-      preserveDrawingBuffer: false
+      preserveDrawingBuffer: false,
+      failIfMajorPerformanceCaveat: true
     }));
     if (!gl) throw new Error("no WebGL2");
+    // some browsers let the processor play the part of the chip, and do not say so when asked: it is far too slow for this
+    const who = gl.getExtension("WEBGL_debug_renderer_info")?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER;
+    if (/swiftshader|llvmpipe|softpipe|software|basic render/i.test(gl.getParameter(who))) {
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      throw new Error("it is only the processor");
+    }
     if (!gl.getExtension("EXT_color_buffer_float")) throw new Error("no float targets");
     this.fine = gl.getExtension("EXT_texture_filter_anisotropic");
     this.canvas = canvas;

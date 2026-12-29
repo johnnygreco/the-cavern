@@ -26,7 +26,7 @@ used to finish it.
 | In a real terminal | unpack `dist/cavern-macos.tar.gz` (or `cavern-linux-x64`, `cavern-linux-arm64`) and run `./cavern` |
 
 Nothing is installed. The view from inside is drawn live by the machine's graphics chip, through WebGL 2, which every current
-browser has. The game settles on the sharpest picture it can keep smooth. Where there is no such chip, it shows the same places
+browser has. The game settles on the sharpest picture it can keep smooth. Where there is no such chip, or the browser only imitates one, it shows the same places
 from photographs instead, worked out by the processor alone. The program for the terminal always does it that way.
 
 **Terminal side:** type what you want to do (`take pod`, `look at grate`, `go on`) and press Enter. `help` lists the
