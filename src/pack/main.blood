@@ -1,0 +1,282 @@
+/// Turns Bloodshot's linear plates into the small files the browser loads.
+///   pack color:GAIN SIZE FOV OUT.rgb  R0.f16 .. R5.f16      six planar GBRA faces -> one 3x2 RGB atlas
+///   pack luma:GAIN  SIZE FOV OUT.gray R0.f16 .. R5.f16      the same, as one grey channel; one plate gives one face
+///   pack rect ROOM POST N                                   where the moving things of a room fall on that post's front face
+///   pack cast:GAIN SIZE FOV OUT.rgb BARE_DEPTH.f16 POST C0.f16 D0.f16 C1.f16 D1.f16 ..   someone cut out of his pictures:
+///        every moment in colour, one below the other, then every moment's outline; prints x, y, width, height
+///   pack still:GAIN WIDTH HEIGHT OUT.rgb R.f16              one plate, graded, for looking at
+///   pack depth SIZE FOV OUT.dep  D0.f16 .. D5.f16      distance ahead -> 14-bit inverse distance, deflated
+namespace pack
+
+/// One half float, widened.
+priv fn float_at(b: [u8], i: u64) -> f32 {
+    let k = i * 2
+    let h = b[k].to_u32() | (b[k + 1].to_u32() << 8)
+    let e = (h >> 10) & 31
+    let m = (h & 1023).to_f32()
+    let v = if e == 0 { m * 0.000000059604645 } else { std.f32.from_bits(((e + 112) << 23) | ((h & 1023) << 13)) }
+    if h >= 0x8000 { -v } else { v }
+}
+
+/// Scene light to a display byte: a filmic shoulder, then sRGB.
+priv fn shown(x: f32) -> f32 {
+    let c = std.f32.max(x, 0.0)
+    let y = std.f32.clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0)
+    255.0 * (if y < 0.0031308 { y * 12.92 } else { 1.055 * std.f32.pow(y, 1.0 / 2.4) - 0.055 })
+}
+
+/// A little noise before rounding, so that dark gradients never band.
+priv fn byte(v: f32, x: u64, y: u64, c: u64) -> u8 {
+    let h = std.f32.sin((x * 12 + c * 7).to_f32() * 0.129898 + y.to_f32() * 0.78233) * 43758.547
+    std.f32.clamp(v + h - std.f32.floor(h), 0.0, 255.0).to_u8()
+}
+
+/// Bilinear sample of one plane at pixel centre coordinates.
+priv fn plane(b: [u8], n: u64, k: u64, x: f32, y: f32) -> f32 {
+    let top = (n - 1).to_f32()
+    let fx = std.f32.clamp(x - 0.5, 0.0, top)
+    let fy = std.f32.clamp(y - 0.5, 0.0, top)
+    let x0 = fx.to_u64()
+    let y0 = fy.to_u64()
+    let x1 = std.num.min(x0 + 1, n - 1)
+    let y1 = std.num.min(y0 + 1, n - 1)
+    let u = fx - x0.to_f32()
+    let v = fy - y0.to_f32()
+    let at = k * n * n
+    let a = float_at(b, at + y0 * n + x0) * (1.0 - u) + float_at(b, at + y0 * n + x1) * u
+    let c = float_at(b, at + y1 * n + x0) * (1.0 - u) + float_at(b, at + y1 * n + x1) * u
+    a * (1.0 - v) + c * v
+}
+
+/// The part of a front face, `n` pixels wide, that covers whatever moves in the room: x, y, width, height.
+priv fn rect(room: u64, i: u64, n: u64) -> [u64; 4] {
+    let (lo, hi) = match room {
+        world.CAVERN => (world.p3(-2.95, 1.12, -8.0), world.p3(-0.72, 3.62, -6.5))
+        world.GATE => (world.p3(-1.62, -0.02, -7.7), world.p3(2.62, 3.05, -5.75))
+        _ => (world.p3(-1.22, 0.60, -4.15), world.p3(-0.34, 1.20, -3.45))
+    }
+    let p = world.post(room, i)
+    let x0: f32 = 1.0
+    let y0: f32 = 1.0
+    let x1: f32 = 0.0
+    let y1: f32 = 0.0
+    for k in 0..8u64 {
+        let c = world.p3(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z })
+        let d = world.into_cube(world.P3.sub(c, p.at), p.yaw)
+        let z = std.f32.max(0.0 - d.z, 0.05)
+        x0 = std.f32.min(x0, 0.5 + d.x / z * 0.5)
+        x1 = std.f32.max(x1, 0.5 + d.x / z * 0.5)
+        y0 = std.f32.min(y0, 0.5 - d.y / z * 0.5)
+        y1 = std.f32.max(y1, 0.5 - d.y / z * 0.5)
+    }
+    // sixteens, so that halves and picture blocks fall on whole pixels
+    let cells = (n / 16).to_f32()
+    let a = (world.clamp01(x0) * cells).to_u64()
+    let b = (world.clamp01(y0) * cells).to_u64()
+    let c = std.f32.ceil(world.clamp01(x1) * cells).to_u64()
+    let d = std.f32.ceil(world.clamp01(y1) * cells).to_u64()
+    [a * 16, b * 16, (c - a) * 16, (d - b) * 16]
+}
+
+/// Everything in a picture that is nearer than the empty room was there belongs to whoever stands in it.
+priv fn cast(args: [str], size: u64, fov: f32, gain: f32) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let shrink = 1.0 / std.f32.tan(fov * 0.5 * std.f32.PI / 180.0)
+    let bare = std.sys.Fs.read(args[4])?
+    let n = std.f64.sqrt((bare.len() / 8).to_f64()).to_u64()
+    let half = n.to_f32() * 0.5
+    let count = (args.len() - 6) / 2
+    // only where he can be; a post of 0 is a picture of nothing but him
+    let post = std.num.parse_u64(args[5]) catch { _ => 0 }
+    let room: [u64; 4] = if post == 0 { [0u64, 0u64, size, size] } else { rect(5, post, size) }
+    let all: Vec<u8> = []
+    let masks: Vec<u8> = []
+    let x0 = size
+    let y0 = size
+    let x1: u64 = 0
+    let y1: u64 = 0
+    for k in 0..count {
+        let c = std.sys.Fs.read(args[6 + k * 2])?
+        let d = std.sys.Fs.read(args[7 + k * 2])?
+        for y in 0..size { for x in 0..size {
+            let sx = half + ((x.to_f32() + 0.5) / size.to_f32() * 2.0 - 1.0) * half * shrink
+            let sy = half + ((y.to_f32() + 0.5) / size.to_f32() * 2.0 - 1.0) * half * shrink
+            let i = 2 * n * n + std.num.min(sy.to_u64(), n - 1) * n + std.num.min(sx.to_u64(), n - 1)
+            let mine = x >= room[0] && y >= room[1] && x < room[0] + room[2] && y < room[1] + room[3] && float_at(d, i) < float_at(bare, i) * 0.985 - 0.03
+            masks.push(if mine { 1u8 } else { 0u8 })
+            all.push(byte(shown(plane(c, n, 2, sx, sy) * gain), x, y, 0))
+            all.push(byte(shown(plane(c, n, 0, sx, sy) * gain), x, y, 1))
+            all.push(byte(shown(plane(c, n, 1, sx, sy) * gain), x, y, 2))
+        } }
+        // specks that belong to nobody: whatever stands nearly alone among the twenty-four around it
+        let base = k * size * size
+        for _ in 0..2u64 {
+            let lone: Vec<u64> = []
+            for y in 2..size - 2 { for x in 2..size - 2 {
+                let p = base + y * size + x
+                if masks[p] == 0 { continue }
+                let near: u32 = 0
+                for j in 0..5u64 { for i in 0..5u64 { near += masks[p + (j * size + i) - 2 * size - 2].to_u32() } }
+                if near < 8 { lone.push(p) }
+            } }
+            for p in lone { masks[p] = 0 }
+        }
+        for y in 0..size { for x in 0..size { if masks[base + y * size + x] == 1 {
+            x0 = std.num.min(x0, x)
+            y0 = std.num.min(y0, y)
+            x1 = std.num.max(x1, x)
+            y1 = std.num.max(y1, y)
+        } } }
+    }
+    // a little air around him, in sixteens
+    x0 = (if x0 > 6 { x0 - 6 } else { 0 }) / 16 * 16
+    y0 = (if y0 > 6 { y0 - 6 } else { 0 }) / 16 * 16
+    let w = std.num.min((x1 + 6 - x0) / 16 * 16 + 16, size - x0)
+    let h = std.num.min((y1 + 6 - y0) / 16 * 16 + 16, size - y0)
+    let out: Vec<u8> = Vec.with_capacity<u8>(w * h * count * 6)
+    let edges: Vec<u8> = Vec.with_capacity<u8>(w * h * count * 3)
+    for k in 0..count {
+        let known: Vec<u8> = []
+        let rgb: Vec<f32> = []
+        for y in 0..h { for x in 0..w {
+            let p = k * size * size + (y0 + y) * size + x0 + x
+            known.push(masks[p])
+            for c in 0..3u64 { rgb.push(all[p * 3 + c].to_f32()) }
+            // the outline, softened over a pixel either way
+            let sum: u32 = 0
+            for j in 0..3u64 { for i in 0..3u64 {
+                let yy = std.num.min(y0 + y + j, size)
+                let xx = std.num.min(x0 + x + i, size)
+                if yy == 0 || xx == 0 { continue }
+                sum += masks[k * size * size + (yy - 1) * size + xx - 1].to_u32() * (if i == 1 { 2u32 } else { 1u32 }) * (if j == 1 { 2u32 } else { 1u32 })
+            } }
+            let a = (world.smooth(0.18, 0.80, sum.to_f32() / 16.0) * 255.0).to_u8()
+            for _ in 0..3u64 { edges.push(a) }
+        } }
+        // his own colours run on past the outline, so that no edge ever shows what was behind him
+        for _ in 0..12u64 {
+            let next = known.clone()
+            for y in 0..h { for x in 0..w {
+                let p = y * w + x
+                if known[p] == 1 { continue }
+                let r: f32 = 0.0
+                let g: f32 = 0.0
+                let b: f32 = 0.0
+                let m: f32 = 0.0
+                for q in 0..4u64 {
+                    let o = match q { 0 => if x > 0 { p - 1 } else { p }, 1 => if x + 1 < w { p + 1 } else { p }, 2 => if y > 0 { p - w } else { p }, _ => if y + 1 < h { p + w } else { p } }
+                    if known[o] == 1 { r += rgb[o * 3]; g += rgb[o * 3 + 1]; b += rgb[o * 3 + 2]; m += 1.0 }
+                }
+                if m > 0.0 { rgb[p * 3] = r / m; rgb[p * 3 + 1] = g / m; rgb[p * 3 + 2] = b / m; next[p] = 1 }
+            } }
+            known = move next
+        }
+        for p in 0..w * h { for c in 0..3u64 { out.push(if known[p] == 1 { rgb[p * 3 + c].to_u8() } else if c == 0 { 14u8 } else if c == 1 { 40u8 } else { 60u8 }) } }
+    }
+    out.append_move(move edges)
+    std.sys.Fs.write(args[3], out)?
+    std.sys.Stdio.write_out("$x0 $y0 $w $h\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv } {
+        try {
+            let args = std.os.args()
+            let colon = args[0].find(":") ?? args[0].len()
+            let mode = args[0][..colon]
+            let gain = if colon < args[0].len() { std.num.parse_f64(args[0][colon + 1..])?.to_f32() } else { 1.0f32 }
+            let size = std.num.parse_u64(args[1])?
+            if mode == "rect" {
+                let r = rect(size, std.num.parse_u64(args[2])?, std.num.parse_u64(args[3])?)
+                std.sys.Stdio.write_out("${r[0]} ${r[1]} ${r[2]} ${r[3]}\n")?
+                return 0
+            }
+            if mode == "still" {
+                let high = std.num.parse_u64(args[2])?
+                let src = std.sys.Fs.read(args[4])?
+                let n = size * high
+                let out: Vec<u8> = Vec.with_capacity<u8>(n * 3)
+                for i in 0..n {
+                    out.push(byte(shown(float_at(src, 2 * n + i) * gain), i % size, i / size, 0))
+                    out.push(byte(shown(float_at(src, i) * gain), i % size, i / size, 1))
+                    out.push(byte(shown(float_at(src, n + i) * gain), i % size, i / size, 2))
+                }
+                std.sys.Fs.write(args[3], out)?
+                return 0
+            }
+            let fov = std.num.parse_f64(args[2])?.to_f32()
+            if mode == "cast" { cast(args, size, fov, gain)?; return 0 }
+            let shrink = 1.0 / std.f32.tan(fov * 0.5 * std.f32.PI / 180.0)
+            let channels: u64 = if mode == "color" { 3 } else { 1 }
+            let plates = args.len() - 4
+            let across: u64 = if plates == 1 { 1 } else { 3 }
+            let wide = size * across
+            let out: Vec<u8> = Vec.filled<u8>(if mode == "depth" { 0 } else { size * size * plates * channels }, 0u8)
+            // a flame shines past its own outline: in the kitchen, all of that glow is put where the candle is
+            let lit = mode == "depth" && colon < args[0].len()
+            let place = world.post(0, if lit { gain.to_u64() } else { 0 })
+            let flame = world.into_cube(world.P3.sub(world.CANDLE, place.at), place.yaw)
+            let lo: Vec<u8> = []
+            let hi: Vec<u8> = []
+            for f in 0..plates {
+                let src = std.sys.Fs.read(args[4 + f])?
+                let n = std.f64.sqrt((src.len() / 8).to_f64()).to_u64()
+                let half = n.to_f32() * 0.5
+                let row: Vec<i32> = Vec.filled<i32>(size, 0)
+                let ahead = world.P3.dot(flame, world.FACE_DIR[f % 6])
+                let burns = lit && ahead > 0.2
+                for y in 0..size {
+                    let corner: i32 = 0
+                    let left: i32 = 0
+                    for x in 0..size {
+                        let sx = half + ((x.to_f32() + 0.5) / size.to_f32() * 2.0 - 1.0) * half * shrink
+                        let sy = half + ((y.to_f32() + 0.5) / size.to_f32() * 2.0 - 1.0) * half * shrink
+                        if mode == "depth" {
+                            let ix = std.num.min(sx.to_u64(), n - 1)
+                            let iy = std.num.min(sy.to_u64(), n - 1)
+                            let d = float_at(src, 2 * n * n + iy * n + ix)
+                            if burns {
+                                let u = ((x.to_f32() + 0.5) / size.to_f32() * 2.0 - 1.0 - world.P3.dot(flame, world.FACE_RIGHT[f % 6]) / ahead) / (0.012 / ahead + 3.0 / size.to_f32())
+                                let v = ((y.to_f32() + 0.5) / size.to_f32() * 2.0 - 1.0 + world.P3.dot(flame, world.FACE_UP[f % 6]) / ahead) / (0.026 / ahead + 3.0 / size.to_f32())
+                                if u * u + v * v < 1.0 && d > ahead * 1.03 { d = ahead }
+                            }
+                            let w: i32 = if d > 0.0 && d < 900.0 { (std.f32.min(world.NEAREST / d, 1.0) * world.DEPTH_STEPS + 0.5).to_i32() } else { 0 }
+                            // inverse distance is linear across a plane, so the gradient predictor nearly always hits
+                            let above = row[x]
+                            let guess = if y == 0 { left } else if x == 0 { above } else { left + above - corner }
+                            let e = w - guess
+                            let z = ((e << 1) ^ (e >> 31)).to_u32()
+                            lo.push(z.to_u8())
+                            hi.push((z >> 8).to_u8())
+                            corner = above
+                            row[x] = w
+                            left = w
+                        } else {
+                            let at = ((f / across) * size + y) * wide + (f % across) * size + x
+                            let g = plane(src, n, 0, sx, sy)
+                            let b = plane(src, n, 1, sx, sy)
+                            let r = plane(src, n, 2, sx, sy)
+                            if channels == 3 {
+                                out[at * 3] = byte(shown(r * gain), x, y, 0)
+                                out[at * 3 + 1] = byte(shown(g * gain), x, y, 1)
+                                out[at * 3 + 2] = byte(shown(b * gain), x, y, 2)
+                            } else {
+                                out[at] = byte(shown((r * 0.30 + g * 0.52 + b * 0.18) * gain), x, y, 0)
+                            }
+                        }
+                    }
+                }
+            }
+            if mode == "depth" {
+                lo.append_move(move hi)
+                out = std.compress.deflate.deflate_level(lo, 9u8)
+            }
+            std.sys.Fs.write(args[3], out)?
+            0
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("pack: could not read or write a plate")
+                1
+            }
+        }
+    }
+}

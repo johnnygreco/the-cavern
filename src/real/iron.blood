@@ -1,0 +1,71 @@
+/// The dinner chute, for the view that is made of photographs: it was not there when they were taken.
+namespace real
+
+/// Plain iron, the chute's front with its flap shut, and the same with it open.
+pub const IRON: u64 = 97
+pub const SHUT: u64 = 98
+pub const AJAR: u64 = 99
+
+/// Five squares by seven, as on any brass plate.
+const PLATE: [[u8; 7]; 7] = [
+    [30, 17, 17, 17, 17, 17, 30], [14, 4, 4, 4, 4, 4, 14], [17, 25, 21, 19, 17, 17, 17], [17, 25, 21, 19, 17, 17, 17]
+    [31, 16, 16, 30, 16, 16, 31], [30, 17, 17, 30, 20, 18, 17], [15, 16, 16, 14, 1, 1, 30]
+]
+
+/// Paints it, unless it already is.
+pub fn Leaf.cast(mut l: Leaf, kind: u64) {
+    if l.kind == kind { return }
+    l.kind = kind
+    let v: Vec<u32> = []
+    let w = TW.to_f32()
+    let h = TH.to_f32()
+    for y in 0..TH { for x in 0..TW {
+        let u = x.to_f32() / w
+        let q = y.to_f32() / h
+        let fine = hash(y * TW + x)
+        let rust = world.smooth(0.50, 0.66, 0.62 * grain(u * 7.0, q * 7.0) + 0.38 * grain(u * 26.0 + 9.0, q * 26.0))
+        let n = 0.80 + 0.22 * grain(u * 40.0, q * 40.0 + 5.0) + 0.10 * (fine - 0.5)
+        let c = world.P3.lerp(world.p3(52.0, 48.0, 58.0), world.p3(98.0, 48.0, 28.0), rust).mul(n)
+        // it is lit from the left, where the crack and the furnace are
+        c = c.mul(1.10 - 0.35 * u)
+        let e = std.f32.min(std.f32.min(u, 1.0 - u), std.f32.min(q, 1.0 - q))
+        c = c.mul(0.62 + 0.38 * world.smooth(0.0, 0.03, e))
+        if kind != IRON {
+            // the rim, the hole, and the flap that hangs in it
+            let in_x = std.f32.min(u - 0.09, 0.91 - u)
+            let in_y = std.f32.min(q - 0.30, 0.92 - q)
+            let inside = std.f32.min(in_x, in_y)
+            if inside > 0.0 {
+                if kind == AJAR {
+                    let deep = world.smooth(0.0, 0.16, inside)
+                    c = c.mul(0.50 - 0.42 * deep)
+                    // what can be seen of the flap is its underside, up against the roof
+                    if q < 0.40 { c = world.p3(60.0, 52.0, 58.0).mul(0.5 + 0.5 * n) }
+                } else {
+                    c = c.mul(1.10)
+                    if inside < 0.016 { c = c.mul(0.28) } else if inside < 0.034 { c = c.mul(1.35) }
+                    // a handle
+                    let d = std.f32.sqrt((u - 0.5) * (u - 0.5) * 1.6 + (q - 0.72) * (q - 0.72) * 3.0)
+                    if q > 0.72 && std.f32.abs(d - 0.12) < 0.020 { c = world.p3(168.0, 128.0, 62.0).mul(0.7 + 0.5 * n) }
+                }
+            } else if inside > -0.025 { c = c.mul(1.45) }
+            for r in 0..4u64 { let a = (if r % 2 == 0 { 0.05f32 } else { 0.95f32 }) - u; let b = (if r < 2 { 0.27f32 } else { 0.95f32 }) - q; if a * a + b * b * 0.6 < 0.00022 { c = c.mul(1.7) } }
+            // DINNERS
+            if q > 0.055 && q < 0.225 && u > 0.12 && u < 0.88 {
+                c = world.p3(176.0, 132.0, 62.0).mul(0.62 + 0.36 * n + 0.16 * (1.0 - u))
+                let a = (u - 0.19) / 0.62 * 41.0
+                let b = (q - 0.085) / 0.110 * 7.0
+                if a >= 0.0 && a < 41.0 && b >= 0.0 && b < 7.0 {
+                    let i = (a / 6.0).to_u64()
+                    let k = (a - i.to_f32() * 6.0).to_u64()
+                    if i < 7 && k < 5 && (PLATE[i][b.to_u64()].to_u64() >> (4 - k)) & 1 == 1 { c = c.mul(0.20) }
+                }
+                if q < 0.063 || q > 0.217 || u < 0.127 || u > 0.873 { c = c.mul(1.35) }
+            }
+        }
+        v.push(std.f32.min(c.x, 255.0).to_u32() | (std.f32.min(c.y, 255.0).to_u32() << 8) | (std.f32.min(c.z, 255.0).to_u32() << 16) | 0xff000000)
+    } }
+    l.big = v
+    l.half = halve(l.big, TW, TH)
+    l.small = halve(l.half, TW / 2, TH / 2)
+}

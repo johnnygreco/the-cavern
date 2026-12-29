@@ -1,0 +1,94 @@
+/// The ways through the rock from one room to the next. All rooms lie in one mountain: `LIES` says where. Two rooms that meet
+/// both have the passage between them, out to just past the corner at its far end, so that in the middle of it, where neither
+/// room can be seen, the one can take the place of the other and nothing changes.
+namespace world
+
+/// Where each room's own nought lies in the mountain.
+pub const LIES: [P3; 6] = [
+    P3 { x: 0.0, y: 0.0, z: 0.0 }
+    P3 { x: 0.0, y: 0.0, z: 0.0 }
+    P3 { x: 3.30, y: 0.0, z: -22.20 }
+    P3 { x: 6.77, y: 0.0, z: -46.20 }
+    P3 { x: 15.42, y: 0.0, z: -64.60 }
+    P3 { x: -4.98, y: -0.13, z: -60.20 }
+]
+/// From where something is in a room to where it is in the mountain.
+pub fn abroad(room: u64, p: P3) -> P3 { p.add(LIES[room]) }
+
+/// A passage: in at room `a`, straight on to its first corner, `long` metres to the side, and out along `dir` into room `b`.
+@derive(Copy)
+pub struct Way {
+    pub a: u64, pub b: u64
+    /// The first corner, in the mountain, on the floor.
+    pub at: P3
+    /// 1 to the right, -1 to the left, and how far it is to the second corner.
+    pub side: f32, pub long: f32
+    /// Which way it leaves the second corner.
+    pub dir: P3
+    /// How far it is from each corner to the room at that end.
+    pub near: f32, pub far: f32
+    /// Metres from the first corner where the one room takes over from the other: on the way in, and on the way back.
+    pub on: f32, pub back: f32
+}
+pub const WAYS: [Way; 4] = [
+    Way { a: 1, b: 2, at: P3 { x: -2.30, y: 0.0, z: -15.80 }, side: 1.0, long: 5.6, dir: P3 { x: 0.0, y: 0.0, z: -1.0 }, near: 4.0, far: 4.0, on: 3.14, back: 2.46 }
+    Way { a: 2, b: 3, at: P3 { x: 2.67, y: 0.0, z: -39.80 }, side: 1.0, long: 5.6, dir: P3 { x: 0.0, y: 0.0, z: -1.0 }, near: 4.0, far: 4.0, on: 3.14, back: 2.46 }
+    Way { a: 3, b: 4, at: P3 { x: 9.92, y: 0.0, z: -58.20 }, side: 1.0, long: 5.6, dir: P3 { x: 0.0, y: 0.0, z: -1.0 }, near: 4.0, far: 4.0, on: 3.14, back: 2.46 }
+    // up the stairs, round, and back over the furnace into the wizard's cavern
+    Way { a: 4, b: 5, at: P3 { x: 12.32, y: 2.59, z: -81.00 }, side: -1.0, long: 6.4, dir: P3 { x: -0.45, y: 0.0, z: 0.893 }, near: 6.21, far: 5.2, on: 3.07, back: 2.69 }
+]
+/// The passage's own half width, and how high its walls are before the roof begins.
+pub const WAY_HALF: f32 = 1.05
+pub const WAY_SPRING: f32 = 1.42
+/// How much of the last leg is there in the room it does not lead to.
+pub const WAY_STUB: f32 = 6.0
+
+/// A place in the mountain, from the first corner of a passage.
+pub fn Way.from(w: Way, p: P3) -> P3 { p.sub(w.at) }
+/// The second corner, from the first.
+pub fn Way.bend(w: Way) -> P3 { p3(w.side * w.long, 0.0, 0.0) }
+
+fn beside_line(x: f32, z: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let dx = bx - ax
+    let dz = bz - az
+    let t = clamp01(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz))
+    let ex = x - ax - dx * t
+    let ez = z - az - dz * t
+    std.f32.sqrt(ex * ex + ez * ez)
+}
+/// How far something is from the middle line of a passage, on the level. `q` is from its first corner; `first` and `last` say how
+/// much of its two ends there is.
+pub fn Way.off(w: Way, q: P3, first: f32, last: f32) -> f32 {
+    let c = w.side * w.long
+    std.f32.min(beside_line(q.x, q.z, 0.0, first, 0.0, 0.0), std.f32.min(beside_line(q.x, q.z, 0.0, 0.0, c, 0.0), beside_line(q.x, q.z, c, 0.0, c + w.dir.x * last, w.dir.z * last)))
+}
+fn Way.stub(w: Way) -> f32 { if w.b == CAVERN { 5.0 } else { WAY_STUB } }
+/// The same as room `r` has it: open into the room at its own end, and the other end cut off round the corner.
+pub fn Way.off_in(w: Way, r: u64, q: P3) -> f32 { if r == w.a { w.off(q, w.near + 1.1, w.stub()) } else { w.off(q, WAY_STUB, w.far + 1.1) } }
+
+/// How far into a passage something is: 0 in the room itself, 1 from the first corner on, where nothing of the room is to be seen.
+pub fn Way.deep(w: Way, r: u64, q: P3) -> f32 {
+    if w.off_in(r, q) > WAY_HALF + 0.15 { return 0.0 }
+    if r == w.a { return if q.x * w.side < WAY_HALF + 0.1 && q.z > 0.0 { smooth(w.near * 0.9, 0.4, q.z) } else { 1.0 } }
+    let e = q.sub(w.bend())
+    let t = e.x * w.dir.x + e.z * w.dir.z
+    if q.x * w.side > w.long - WAY_HALF - 0.1 && t > 0.0 { smooth(w.far * 0.9, 0.4, t) } else { 1.0 }
+}
+
+/// The room's own half of a passage: whether this is past where the next room takes over, and as far as he can go.
+pub fn Way.past(w: Way, r: u64, q: P3) -> bool { let x = w.along(q); if r == w.a { x > w.on + 0.36 } else { x < w.back - 0.36 } }
+
+/// The stairs up to the wizard: so many of them, each so high and so deep, from this far short of the corner.
+pub const STEPS: u64 = 16
+pub const RISE: f32 = 0.162
+pub const TREAD: f32 = 0.31
+pub const LANDING: f32 = 1.25
+/// How far below the top the floor is, `z` metres short of the corner, as the slope the stairs climb along.
+pub fn stair_slope(z: f32) -> f32 { 0.0 - RISE * std.f32.clamp((z - LANDING) / TREAD + 0.5, 0.0, STEPS.to_f32()) * smooth(LANDING - 0.4, LANDING + 0.6, z) }
+
+/// How far along the middle leg something is, from the first corner, if it is in that leg at all; else less than nothing or more than all of it.
+pub fn Way.along(w: Way, q: P3) -> f32 {
+    let x = q.x * w.side
+    if std.f32.abs(q.z) > WAY_HALF + 0.1 { return if x < w.long * 0.5 { -1.0 } else { 99.0 } }
+    x
+}

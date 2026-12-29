@@ -1,0 +1,158 @@
+/// The hand that carries the pod. Two photographs of the same hand, one by the light of the pod and one without it.
+namespace real
+
+pub struct Hand {
+    pub n: u64 = 0
+    /// Colour with coverage in the top byte.
+    lit: Vec<u32> = []
+    dark: Vec<u32> = []
+    /// 0 below the edge of the view, 1 held up.
+    pub up: f32 = 0.0
+}
+
+/// `atlas` is three squares side by side: lit, dark, and how solid it is.
+pub fn Hand.load(mut h: Hand, n: u64, atlas: [u32]) {
+    if atlas.len() < n * n * 3 { return }
+    h.lit.clear()
+    h.dark.clear()
+    for y in 0..n { for x in 0..n {
+        let at = y * n * 3 + x
+        let a = (atlas[at + 2 * n] & 255) << 24
+        h.lit.push((atlas[at] & 0xffffff) | a)
+        h.dark.push((atlas[at + n] & 0xffffff) | a)
+    } }
+    h.n = n
+}
+
+/// The other hand, and the sword in it: one photograph, which is turned about the fist to swing it.
+pub struct Steel {
+    pub n: u64 = 0
+    seen: Vec<u32> = []
+}
+
+/// `atlas` is two squares side by side: what is seen, and how solid it is.
+pub fn Steel.load(mut h: Steel, n: u64, atlas: [u32]) {
+    if n == 0 || atlas.len() < n * n * 2 { return }
+    h.seen.clear()
+    for y in 0..n { for x in 0..n {
+        let at = y * n * 2 + x
+        h.seen.push((atlas[at] & 0xffffff) | ((atlas[at + n] & 255) << 24))
+    } }
+    h.n = n
+}
+
+/// Where the fist is in the photograph.
+const FIST_U: f32 = 0.525
+const FIST_V: f32 = 0.670
+/// From there to the point of the sword: how far, of the whole, and how far off the vertical.
+pub const REACH: f32 = 0.606
+pub const LEAN: f32 = 0.099
+
+/// Draws it with the fist at (x, y), the photograph `size` pixels across and turned by `turn`, clockwise. `rime` is how far the
+/// frost has come down it from the point.
+@overflow(wrap)
+pub fn Steel.draw(h: Steel, x: f32, y: f32, size: f32, turn: f32, rime: f32, tint: world.P3, mut out: [u32], wide: u64, high: u64) {
+    if h.n == 0 || size < 8.0 { return }
+    let n = h.n.to_f32()
+    let k = n / size
+    let c = std.f32.cos(turn) * k
+    let s = std.f32.sin(turn) * k
+    let tr = (tint.x * 256.0).to_u32()
+    let tg = (tint.y * 256.0).to_u32()
+    let tb = (tint.z * 256.0).to_u32()
+    let seen: [u32] = h.seen.view_of()
+    // no further than its corners reach
+    let (x0, y0, x1, y1) = (wide.to_f32(), high.to_f32(), 0.0f32, 0.0f32)
+    for q in 0..4u64 {
+        let du = ((if q % 2 == 1 { 1.0f32 } else { 0.0f32 }) - FIST_U) * size
+        let dv = ((if q > 1 { 1.0f32 } else { 0.0f32 }) - FIST_V) * size
+        let qx = x + du * std.f32.cos(turn) - dv * std.f32.sin(turn)
+        let qy = y + du * std.f32.sin(turn) + dv * std.f32.cos(turn)
+        x0 = std.f32.min(x0, qx)
+        x1 = std.f32.max(x1, qx)
+        y0 = std.f32.min(y0, qy)
+        y1 = std.f32.max(y1, qy)
+    }
+    for py in std.f32.max(y0, 0.0).to_u64()..std.num.min(std.f32.max(y1 + 1.0, 0.0).to_u64(), high) {
+        let dy = py.to_f32() + 0.5 - y
+        for px in std.f32.max(x0, 0.0).to_u64()..std.num.min(std.f32.max(x1 + 1.0, 0.0).to_u64(), wide) {
+            let dx = px.to_f32() + 0.5 - x
+            let u = FIST_U * n + dx * c + dy * s - 0.5
+            let v = FIST_V * n - dx * s + dy * c - 0.5
+            if u < 0.0 || v < 0.0 || u >= n - 1.01 || v >= n - 1.01 { continue }
+            let ix = u.to_u64()
+            let iy = v.to_u64()
+            let at = iy * h.n + ix
+            if (seen[at] | seen[at + h.n + 1]) < 0x02000000 { continue }
+            let fx = ((u - ix.to_f32()) * 256.0).to_u32()
+            let fy = ((v - iy.to_f32()) * 256.0).to_u32()
+            let q = between(between(seen[at], seen[at + 1], fx), between(seen[at + h.n], seen[at + h.n + 1], fx), fy)
+            let a = q >> 24
+            if a < 3 { continue }
+            let r = std.num.min(((q & 255) * tr) >> 8, 255)
+            let g = std.num.min((((q >> 8) & 255) * tg) >> 8, 255)
+            let b = std.num.min((((q >> 16) & 255) * tb) >> 8, 255)
+            let d = r | (g << 8) | (b << 16)
+            // the point is at the top of the photograph
+            let cold = world.clamp01((rime * 0.86 - v / n) * 7.0 + 0.5 * hash(ix / 5 + iy / 5 * 977)) * 0.72
+            if rime > 0.0 && cold > 0.0 { d = between(d, 0x00f4e6cc, (cold * 256.0).to_u32()) }
+            let i = py * wide + px
+            out[i] = between(out[i], d, a + (a >> 7)) | 0xff000000
+        }
+    }
+}
+
+@inline
+@overflow(wrap)
+fn between(a: u32, b: u32, k: u32) -> u32 {
+    let j = 256 - k
+    let lo = (((a & 0x00ff00ff) * j + (b & 0x00ff00ff) * k) >> 8) & 0x00ff00ff
+    let hi = (((a >> 8) & 0x00ff00ff) * j + ((b >> 8) & 0x00ff00ff) * k) & 0xff00ff00
+    lo | hi
+}
+
+/// Draws the hand with its top left corner at (x, y) and `size` pixels across. `warm` is how much the pod glows,
+/// `tint` the light of the room it is in.
+@overflow(wrap)
+pub fn Hand.draw(h: Hand, x: f32, y: f32, size: f32, warm: f32, tint: world.P3, mut out: [u32], wide: u64, high: u64) {
+    if h.n == 0 { return }
+    let n = h.n.to_f32()
+    let k = n / size
+    let x0 = std.f32.max(x, 0.0).to_u64()
+    let y0 = std.f32.max(y, 0.0).to_u64()
+    let x1 = std.num.min(std.f32.max(x + size, 0.0).to_u64(), wide)
+    let y1 = std.num.min(std.f32.max(y + size, 0.0).to_u64(), high)
+    let w = (world.clamp01(warm) * 256.0).to_u32()
+    let tr = (tint.x * 256.0).to_u32()
+    let tg = (tint.y * 256.0).to_u32()
+    let tb = (tint.z * 256.0).to_u32()
+    let lit: [u32] = h.lit.view_of()
+    let dark: [u32] = h.dark.view_of()
+    for py in y0..y1 {
+        let v = std.f32.clamp((py.to_f32() + 0.5 - y) * k - 0.5, 0.0, n - 1.01)
+        let iy = v.to_u64()
+        let fy = ((v - iy.to_f32()) * 256.0).to_u32()
+        for px in x0..x1 {
+            let u = std.f32.clamp((px.to_f32() + 0.5 - x) * k - 0.5, 0.0, n - 1.01)
+            let ix = u.to_u64()
+            let at = iy * h.n + ix
+            let near = dark[at] | dark[at + h.n + 1]
+            if near < 0x02000000 { continue }
+            let fx = ((u - ix.to_f32()) * 256.0).to_u32()
+            let c = between(between(dark[at], dark[at + 1], fx), between(dark[at + h.n], dark[at + h.n + 1], fx), fy)
+            let a = c >> 24
+            if a < 3 { continue }
+            // the room colours only what the pod does not
+            let r = std.num.min(((c & 255) * tr) >> 8, 255)
+            let g = std.num.min((((c >> 8) & 255) * tg) >> 8, 255)
+            let b = std.num.min((((c >> 16) & 255) * tb) >> 8, 255)
+            let d = r | (g << 8) | (b << 16)
+            if w > 0 {
+                let l = between(between(lit[at], lit[at + 1], fx), between(lit[at + h.n], lit[at + h.n + 1], fx), fy)
+                d = between(d, l & 0xffffff, w)
+            }
+            let i = py * wide + px
+            out[i] = between(out[i], d, a + (a >> 7)) | 0xff000000
+        }
+    }
+}

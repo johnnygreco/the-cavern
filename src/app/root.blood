@@ -1,0 +1,237 @@
+/// What the page can call. Everything the game remembers lives in one box behind the handle.
+namespace evil
+
+@export("ew_boot")
+pub fn boot() -> u64 { std.hot.box_new<app.App>(app.open()) }
+
+/// The shape of the terminal in text cells, and where its picture falls on the world canvas.
+@export("ew_size")
+pub fn size(h: u64, cols: u32, rows: u32, scale: u32, ox: f32, oy: f32, dw: f32, dh: f32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    if a.tty.cols != cols.to_u64() || a.tty.rows != rows.to_u64() || a.tty.scale != scale.to_u64() { a.tty.size(cols.to_u64(), rows.to_u64(), scale.to_u64()) }
+    a.lay(ox, oy, dw, dh)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+
+/// Where the picture sits: column, row, width and height in text cells, then the game's vital signs.
+@export("ew_state")
+pub fn state(h: u64, mut out: [f32]) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.report(mut out)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+
+@export("ew_key")
+pub fn key(h: u64, code: u32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.key(code)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+
+@export("ew_command")
+pub fn command(h: u64, text: [u8]) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    let line = ""
+    for b in text { if b >= 32 && b < 127 { line.push_byte(b) } }
+    a.command(line)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+
+@export("ew_look")
+pub fn look(h: u64, dx: f32, dy: f32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.look(dx, dy)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+
+/// Keys that are held: steps to the side and ahead, whether he hurries, and turns of the head.
+@export("ew_walk")
+pub fn walk(h: u64, side: f32, ahead: f32, fast: u32, spin: f32, tilt: f32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.walk(side, ahead, fast == 1, spin, tilt)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+
+/// Where the cursor is, measured from the middle in half heights, up being positive.
+@export("ew_point")
+pub fn point(h: u64, x: f32, y: f32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.point(x, y)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+
+@export("ew_touch")
+pub fn touch(h: u64, second: u32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.touch(second == 1)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+
+@export("ew_tap")
+pub fn tap(h: u64, row: u32, col: u32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.tap(row.to_u64(), col.to_u64())
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+
+/// How far into a film the page really is, so that what is written across it keeps time with it.
+@export("ew_film_at")
+pub fn film_at(h: u64, t: f32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.film_at(t)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+
+/// Sets up one moment of a take that is played at home, for the films to have pictures of.
+@export("ew_rehearse")
+pub fn rehearse(h: u64, take: u32, t: f32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.rehearse(take.to_u64(), t)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+@export("ew_film_done")
+pub fn film_done(h: u64, seen: u32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.film_over(seen == 1)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+
+/// One frame. `world` is the realistic canvas; `cells` and `dots` are the terminal's.
+/// Answers whether the world changed.
+@export("ew_frame")
+pub fn frame(h: u64, dt: f32, wide: u32, high: u32, mut world_out: [u32], mut cells: [u32], mut dots: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return 0u32 }
+    a.update(std.f32.min(dt, 0.1))
+    let did = a.world(mut world_out, wide.to_u64(), high.to_u64())
+    a.print(mut cells, mut dots)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+    did
+}
+
+/// The page can draw the rooms itself (1), or only melt one picture into the next (2): which of them it has ready.
+@export("ew_live")
+pub fn live(h: u64, on: u32, drawn: u32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.go_live(on == 1, drawn)
+    a.gentle = on == 2
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+@export("ew_floor")
+pub fn floor(h: u64, room: u32, w: u32, d: u32, x0: f32, z0: f32, high: [f32], free: [f32], hid: [u8]) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.lay_floor(room.to_u64(), w.to_u64(), d.to_u64(), x0, z0, high, free, hid)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+/// Everything there is to see in the real view now, for a picture `wide` by `high`. Answers how many numbers that took.
+@export("ew_scene")
+pub fn scene(h: u64, wide: f32, high: f32, mut out: [f32]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return 0u32 }
+    a.scene_now(wide, high)
+    let n = std.num.min(a.shot.len(), out.len())
+    for i in 0..n { out[i] = a.shot[i] }
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+    n.to_u32()
+}
+/// The terminal's picture as it stands: colour and owner, and nearness, for each dot.
+@export("ew_page")
+pub fn page(h: u64, mut out: [f32]) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.page_now(mut out)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+/// The lamps of any room, 16 numbers each, and after them the light that comes and goes and how bright the room is developed.
+@export("ew_lamps")
+pub fn lamps(h: u64, room: u32, mut out: [f32]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return 0u32 }
+    let n = a.lamps_of(room.to_u64(), mut out)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+    n.to_u32()
+}
+/// Ferns of frost as a picture, 800 by 450.
+@export("ew_frost")
+pub fn frost(h: u64, mut out: [u32]) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.ferns(mut out)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+/// A letter or a plan as a picture, 1536 by 1098.
+@export("ew_sheet")
+pub fn sheet(h: u64, kind: u32, mut out: [u32]) -> u32 {
+    let _ = h
+    app.sheet(kind.to_u64(), mut out).to_u32()
+}
+
+/// Takes the lines the game has for the page: sounds, films, words, rooms to fetch.
+@export("ew_poll")
+pub fn poll(h: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return 0u32 }
+    let n = std.num.min(a.outbox.len(), out.len())
+    for i in 0..n { out[i] = a.outbox.byte(i) }
+    a.outbox = ""
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+    n.to_u32()
+}
+
+/// Pictures, lights, distances and moments all come the same way: opened, filled in pieces, and shut.
+@export("ew_open")
+pub fn open_parcel(h: u64, room: u32, post: u32, kind: u32, total: u32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.open_parcel(room.to_u64(), post.to_u64(), kind.to_u64(), total.to_u64())
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+@export("ew_fill")
+pub fn fill_parcel(h: u64, part: [u32]) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.fill_parcel(part)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+@export("ew_shut")
+pub fn shut_parcel(h: u64, n: u32, x: u32, y: u32, w: u32, t: u32, count: u32, first: u32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.shut_parcel(n.to_u64(), [x.to_u64(), y.to_u64(), w.to_u64(), t.to_u64(), count.to_u64(), first.to_u64()])
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+/// Unpacks a file of distances and says how many numbers came of it. A helper with a copy of this program does that, away
+/// from the game.
+@export("ew_depth")
+pub fn depth(file: [u8], m: u32, mut out: [f32]) -> u32 {
+    let n = pano.Node {}
+    if !n.load_depth(file, m.to_u64()) || out.len() < n.depth.len() { return 0 }
+    for i in 0..n.depth.len() { out[i] = n.depth[i] }
+    n.depth.len().to_u32()
+}
+/// For the tools that look every room over.
+@export("ew_visit")
+pub fn visit(h: u64, room: u32, rail: u32, k: f32, yaw: f32, pitch: f32) -> u32 {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return 0 }
+    let n = a.visit(room.to_u64(), rail.to_u64(), k, yaw, pitch)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+    n.to_u32()
+}
+@export("ew_put")
+pub fn put(h: u64, x: f32, z: f32, yaw: f32, pitch: f32) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.place(x, z, yaw, pitch)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+/// The hand that holds the pod: three squares of `n`, lit, dark and solid.
+@export("ew_hand")
+pub fn hand(h: u64, n: u32, rgba: [u32]) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.hand.load(n.to_u64(), rgba)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+/// The hand that holds the sword: two squares of `n`, seen and solid.
+@export("ew_steel")
+pub fn steel(h: u64, n: u32, rgba: [u32]) {
+    let .Some(a) = std.hot.try_box_take<app.App>(h) else { return }
+    a.steel.load(n.to_u64(), rgba)
+    let _ = std.hot.try_box_put<app.App>(h, move a)
+}
+/// Synthesises one sound at 44.1 kHz and answers its length in samples; call with nothing to learn the length.
+@export("ew_sound")
+pub fn sound(which: u32, mut out: [f32]) -> u32 { sound.make(which.to_u64(), mut out).to_u32() }
+
+/// Where the build starts from.
+@export("ew_root")
+pub fn root() {}

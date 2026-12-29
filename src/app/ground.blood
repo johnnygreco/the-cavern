@@ -1,0 +1,136 @@
+/// The floor of a room, for walking anywhere on it: how high it is, how much room there is on it, and where the ridge hides him.
+/// It is measured once from the room itself by the baker, and read here in every frame.
+namespace app
+
+const CELL: f32 = 0.06
+/// How high his eyes are, and how far he ducks.
+pub const TALL: f32 = 1.62
+const DUCK: f32 = 0.44
+
+pub struct Ground { pub w: u64 = 0, pub h: u64 = 0, pub x0: f32 = 0.0, pub z0: f32 = 0.0, pub high: Vec<f32> = [], pub free: Vec<f32> = [], pub hid: Vec<u8> = [] }
+
+/// Between four cells: which they are, and how far along.
+fn Ground.cell(g: Ground, x: f32, z: f32) -> (u64, f32, f32) {
+    let fx = std.f32.clamp((x - g.x0) / CELL - 0.5, 0.0, g.w.to_f32() - 1.001)
+    let fz = std.f32.clamp((z - g.z0) / CELL - 0.5, 0.0, g.h.to_f32() - 1.001)
+    let ix = fx.to_u64()
+    let iz = fz.to_u64()
+    (iz * g.w + ix, fx - ix.to_f32(), fz - iz.to_f32())
+}
+fn four(v: Vec<f32>, w: u64, i: u64, u: f32, k: f32) -> f32 { world.mix(world.mix(v[i], v[i + 1], u), world.mix(v[i + w], v[i + w + 1], u), k) }
+
+/// How far it is to the nearest thing in his way, in metres. Less than nothing where he cannot be.
+pub fn Ground.room_at(g: Ground, x: f32, z: f32) -> f32 { if g.w < 2 { return 0.0 }; let (i, u, k) = g.cell(x, z); four(g.free, g.w, i, u, k) * CELL }
+pub fn Ground.floor_at(g: Ground, x: f32, z: f32) -> f32 { if g.w < 2 { return 0.0 }; let (i, u, k) = g.cell(x, z); four(g.high, g.w, i, u, k) }
+pub fn Ground.hidden(g: Ground, x: f32, z: f32) -> bool { if g.w < 2 { return false }; let (i, u, k) = g.cell(x, z); let j = i + (if u > 0.5 { 1u64 } else { 0u64 }) + (if k > 0.5 { g.w } else { 0u64 }); j < g.hid.len() && g.hid[j] != 0 }
+
+/// Which way there is more room.
+fn Ground.away(g: Ground, x: f32, z: f32) -> (f32, f32) {
+    let e = CELL
+    let dx = g.room_at(x + e, z) - g.room_at(x - e, z)
+    let dz = g.room_at(x, z + e) - g.room_at(x, z - e)
+    let l = std.f32.sqrt(dx * dx + dz * dz)
+    if l < 0.00001 { (0.0, 0.0) } else { (dx / l, dz / l) }
+}
+/// The nearest place to this one where he can be.
+pub fn Ground.keep(g: Ground, p: world.P3) -> world.P3 {
+    let x = p.x
+    let z = p.z
+    for _ in 0..12u64 {
+        let d = g.room_at(x, z)
+        if d >= 0.0 { break }
+        let (ax, az) = g.away(x, z)
+        if ax == 0.0 && az == 0.0 { break }
+        x += ax * (0.004 - d)
+        z += az * (0.004 - d)
+    }
+    world.p3(x, p.y, z)
+}
+/// Whether he can walk straight from one place to the other.
+fn Ground.clear(g: Ground, a: world.P3, b: world.P3) -> bool {
+    let l = level(a, b)
+    let n = (l / 0.05).to_u64() + 1
+    for i in 0..n + 1 { let q = world.P3.lerp(a, b, i.to_f32() / n.to_f32()); if g.room_at(q.x, q.z) < 0.03 { return false } }
+    true
+}
+
+@derive(Copy)
+struct Step { far: f32, at: u64 }
+fn sift_up(mut v: Vec<Step>) {
+    let i = v.len() - 1
+    while i > 0 { let p = (i - 1) / 2; if v[p].far <= v[i].far { return }; let t = v[p]; v[p] = v[i]; v[i] = t; i = p }
+}
+fn take_least(mut v: Vec<Step>) -> Step {
+    let top = v[0]
+    let n = v.len() - 1
+    v[0] = v[n]
+    v.truncate(n)
+    let i: u64 = 0
+    while i * 2 + 1 < n {
+        let c = i * 2 + 1
+        if c + 1 < n && v[c + 1].far < v[c].far { c += 1 }
+        if v[i].far <= v[c].far { break }
+        let t = v[c]
+        v[c] = v[i]
+        v[i] = t
+        i = c
+    }
+    top
+}
+
+/// The way from one place to another round whatever is between them. Empty if there is none.
+pub fn Ground.way(g: Ground, from: world.P3, to: world.P3) -> Vec<world.P3> {
+    let out: Vec<world.P3> = []
+    if g.w < 2 { return out }
+    let a = g.keep(from)
+    let b = g.keep(to)
+    if g.clear(a, b) { out.push(b); return out }
+    let n = g.w * g.h
+    let start = g.cell(a.x + CELL * 0.5, a.z + CELL * 0.5).0
+    let goal = g.cell(b.x + CELL * 0.5, b.z + CELL * 0.5).0
+    let gone = Vec.filled<f32>(n, 1.0e9)
+    let back = Vec.filled<u32>(n, 0xffffffff)
+    let open: Vec<Step> = []
+    gone[start] = 0.0
+    open.push(Step { far: 0.0, at: start })
+    let gx = (goal % g.w).to_f32()
+    let gz = (goal / g.w).to_f32()
+    while open.len() > 0 {
+        let s = take_least(mut open)
+        if s.at == goal { break }
+        let cx = s.at % g.w
+        let cz = s.at / g.w
+        if cx == 0 || cz == 0 || cx + 1 >= g.w || cz + 1 >= g.h { continue }
+        for k in 0..8u64 {
+            let q = match k { 0 => s.at - 1, 1 => s.at + 1, 2 => s.at - g.w, 3 => s.at + g.w, 4 => s.at - g.w - 1, 5 => s.at - g.w + 1, 6 => s.at + g.w - 1, _ => s.at + g.w + 1 }
+            if g.free[q] <= 0.3 { continue }
+            // he would rather not brush along the walls
+            let cost = (if k < 4 { 1.0f32 } else { 1.4142f32 }) * (1.0 + 0.8 * std.f32.max(1.0 - g.free[q] / 5.0, 0.0))
+            let l = gone[s.at] + cost
+            if l >= gone[q] - 0.0001 { continue }
+            gone[q] = l
+            back[q] = s.at.to_u32()
+            let hx = (q % g.w).to_f32() - gx
+            let hz = (q / g.w).to_f32() - gz
+            open.push(Step { far: l + std.f32.sqrt(hx * hx + hz * hz), at: q })
+            sift_up(mut open)
+        }
+    }
+    if back[goal] == 0xffffffff { return out }
+    let trail: Vec<world.P3> = []
+    let i = goal
+    trail.push(b)
+    while i != start && trail.len() < 4000 { trail.push(world.p3(g.x0 + ((i % g.w).to_f32() + 0.5) * CELL, 0.0, g.z0 + ((i / g.w).to_f32() + 0.5) * CELL)); i = back[i].to_u64() }
+    // from each corner straight on to the furthest place in sight
+    let at = a
+    let k = trail.len()
+    while k > 0 {
+        let j: u64 = 0
+        while j + 1 < k && !g.clear(at, trail[j]) { j += std.num.max((k - j) / 24, 1) }
+        if j >= k { j = k - 1 }
+        at = trail[j]
+        out.push(at)
+        k = j
+    }
+    out
+}

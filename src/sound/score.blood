@@ -1,0 +1,458 @@
+/// The music: one score, two orchestras. The mountain has bowed strings, glasses, a music box, and a voice with nobody behind it.
+/// The little speaker has the same notes as pulses so thin that several fit between one another, which is how such a speaker was
+/// ever made to play more than one thing at a time.
+///
+/// The music box is Nell's. What it plays is the tune of the last page, in pieces, and it never gets to the end: only the last page does.
+namespace sound
+
+/// There is nothing in it above a few thousand hertz, so it is kept at half the rate of the other sounds.
+pub const SLOW: f32 = 22050.0
+/// Where the pieces begin, in numbers of sounds. Each has three: the little speaker, the left ear, the right ear.
+pub const SCORE: u64 = 100
+pub const PIECES: [str; 5] = ["opening", "home", "snow", "deep", "wizard"]
+/// How many seconds each goes on for before it begins again. The first does not begin again: it is written to the film.
+pub const ROUND: [f32; 5] = [37.0, 64.0, 58.0, 72.0, 46.0]
+/// The end of a round flows into its beginning for this long.
+pub const OVER: f32 = 4.0
+/// How loud each is turned: the little speaker, and the mountain. Both ears alike, so nothing leans.
+const LEVEL: [(f32, f32); 5] = [(0.125, 0.44), (0.086, 0.40), (0.086, 0.32), (0.088, 0.32), (0.090, 0.35)]
+
+/// How long a round of any piece is, the two of the last page among them.
+pub fn round_of(name: str) -> f32 { for i in 0..PIECES.len() { if PIECES[i] == name { return ROUND[i] } } ; BEAT * 48.0 + 1.04 }
+pub fn is_music(which: u64) -> bool { which >= SCORE && which < SCORE + PIECES.len() * 3 }
+fn piece_of(which: u64) -> u64 { (which - SCORE) / 3 }
+/// How many samples a piece has. Folded, its end is already laid over its beginning, and it can be played round and round.
+pub fn score_long(which: u64) -> u64 { let k = piece_of(which); (if k == 0 { ROUND[0] } else { ROUND[k] + OVER } * SLOW).to_u64() }
+
+/// Who is playing: 0 the speaker, 1 what the left ear hears of the rest, 2 what the right one does.
+@derive(Copy)
+struct Band {
+    part: u64
+    /// Whatever is bowed comes in and goes out with this, in seconds, like the sea. Lowest where a round begins and ends.
+    tide: f32 = 0.0
+}
+/// The players of the lowest notes, who are always there: three tides to a round.
+fn Band.sea(b: Band, k: u64) -> Band { Band { part: b.part, tide: ROUND[k] / 3.0 } }
+
+/// Writes a piece into `o`. If it is not to be folded, it fades in and out instead, so that two players can hand over to each other.
+pub fn score(which: u64, mut o: [f32], fold: bool) {
+    let k = piece_of(which)
+    let b = Band { part: (which - SCORE) % 3 }
+    let d = Dice { s: 0x1d872b41 + k.to_u32() * 7919 }
+    for i in 0..o.len() { o[i] = 0.0 }
+    match k {
+        0 => opening(b, mut o, mut d)
+        1 => home(b, mut o, mut d)
+        2 => snow(b, mut o, mut d)
+        3 => deep(b, mut o, mut d)
+        _ => wizard(b, mut o, mut d)
+    }
+    if b.part == 0 { cone(mut o) } else { vault(mut o, b.part, [4.2f32, 3.4, 5.5, 6.0, 5.0][k], [0.75f32, 0.65, 1.0, 0.95, 0.80][k]) }
+    if k > 0 {
+        let n = o.len()
+        let over = (OVER * SLOW).to_u64()
+        if fold { loop_round(mut o, over) } else { for i in 0..over { let q = std.f32.sqrt(i.to_f32() / over.to_f32()); o[i] = o[i] * q; o[n - 1 - i] = o[n - 1 - i] * q } }
+    } else { let n = o.len(); let last = (2.2 * SLOW).to_u64(); for i in 0..last { o[n - 1 - i] = o[n - 1 - i] * i.to_f32() / last.to_f32() } }
+    let g = if b.part == 0 { LEVEL[k].0 } else { LEVEL[k].1 }
+    for i in 0..o.len() { o[i] = o[i] * g }
+}
+
+// ---- instruments --------------------------------------------------------------------------------
+
+/// Pitch, in semitones above the D below middle C.
+fn hz(x: f32) -> f32 { 146.83 * std.f32.pow(1.0594631, x) }
+fn when(t: f32) -> u64 { std.f32.max(t * SLOW, 0.0).to_u64() }
+/// A sine, near enough, for something that is `p` of the way round.
+fn round(p: f32) -> f32 {
+    let x = p * 2.0 - 1.0
+    let y = 0.0 - 4.0 * x * (1.0 - std.f32.abs(x))
+    y + 0.225 * (y * std.f32.abs(y) - y)
+}
+/// Comes up over `up` seconds and dies away over `down`, `long` in all.
+fn swell(x: f32, long: f32, up: f32, down: f32) -> f32 {
+    let k = std.f32.clamp(std.f32.min(x / up, (long - x) / down), 0.0, 1.0)
+    k * k * (3.0 - 2.0 * k)
+}
+/// How much of something that stands at `pan`, from -1 on the left to 1 on the right, is heard on this side.
+fn Band.hears(b: Band, pan: f32) -> f32 { match b.part { 1 => std.f32.sqrt(0.5 - 0.5 * pan), 2 => std.f32.sqrt(0.5 + 0.5 * pan), _ => 1.0 } }
+
+/// One mode of something struck, as in tools.blood, at the rate of the music.
+fn bell(mut o: [f32], t: f32, f: f32, ring: f32, loud: f32) {
+    if f > 9000.0 { return }
+    let w = std.f32.TAU * f / SLOW
+    let r = std.f32.exp(-1.0 / (ring * SLOW))
+    let c = 2.0 * r * std.f32.cos(w)
+    let rr = r * r
+    let a = loud * std.f32.sin(w)
+    let last = 0.0f32
+    let from = when(t)
+    let to = std.num.min(from + when(ring * 7.0), o.len())
+    for i in from..to { o[i] = o[i] + a; let n = c * a - rr * last; last = a; a = n }
+}
+
+/// Thin pulses, `wide` of each wave long, going from one pitch and width to another. The edges are worked out between the samples.
+fn pulse(mut o: [f32], t: f32, long: f32, f0: f32, f1: f32, wide0: f32, wide1: f32, shake: f32) {
+    let from = when(t)
+    let n = when(long)
+    let p = 0.0f32
+    for i in 0..n {
+        if from + i >= o.len() { return }
+        let k = i.to_f32() / n.to_f32()
+        let x = i.to_f32() / SLOW
+        let w = (f0 + (f1 - f0) * k) * (1.0 + shake * std.f32.min(x, 1.0) * round(std.f32.fract(x * 5.3))) / SLOW
+        let d = wide0 + (wide1 - wide0) * k
+        let q = p + w
+        let on = std.f32.max(std.f32.min(q, d) - p, 0.0) + (if q > 1.0 { std.f32.min(q - 1.0, d) } else { 0.0f32 })
+        o[from + i] = o[from + i] + on / w
+        p = if q >= 1.0 { q - 1.0 } else { q }
+    }
+}
+/// The same, but it comes and goes: as thin as nothing, then `wide`, then nothing again.
+fn purr(mut o: [f32], t: f32, long: f32, f: f32, wide: f32, shake: f32) { pulse(mut o, t, long * 0.5, f, f, 0.0, wide, shake); pulse(mut o, t + long * 0.5, long * 0.5, f, f, wide, 0.0, shake) }
+
+/// A comb, a pin and a small box: never quite in tune with itself any more.
+fn Band.box(b: Band, mut o: [f32], mut d: Dice, t: f32, x: f32, loud: f32, pan: f32) {
+    let off = d.wild()
+    if b.part == 0 {
+        // and its own echo, thinner each time
+        let f = hz(x)
+        pulse(mut o, t, 0.34, f, f, 0.30 * loud, 0.03 * loud, 0.0)
+        pulse(mut o, t + 0.36, 0.30, f, f, 0.07 * loud, 0.01 * loud, 0.0)
+        pulse(mut o, t + 0.72, 0.30, f, f, 0.028 * loud, 0.005 * loud, 0.0)
+        return
+    }
+    let f = hz(x + 12.0) * (0.9965 + 0.0022 * off)
+    let l = 0.20 * loud * b.hears(pan)
+    bell(mut o, t, f, 1.10, l)
+    bell(mut o, t, f * 1.0032, 1.35, l * 0.55)
+    bell(mut o, t, f * 2.756, 0.38, l * 0.34)
+    bell(mut o, t, f * 5.404, 0.12, l * 0.20)
+    bell(mut o, t, 3100.0 + 500.0 * off, 0.004, l * 0.35)
+}
+
+/// Bowed: three to a note, none of them quite together. The two ears hear different ones ahead.
+fn Band.bowed(b: Band, mut o: [f32], t: f32, long: f32, x: f32, loud: f32, up: f32, down: f32, bright: f32) {
+    if b.part == 0 { return }
+    let from = when(t)
+    let n = when(long)
+    let f = hz(x)
+    for j in 0..3u64 {
+        let s = x * 1.7 + j.to_f32() * 2.1 + b.part.to_f32() * 0.9
+        let off = 1.0 + (j.to_f32() - 1.0) * 0.0040 + 0.0012 * std.f32.sin(s * 3.0)
+        let p = std.f32.fract(std.f32.abs(s) * 0.37)
+        let w = 0.0f32
+        let e = 0.0f32
+        let want = 0.0f32
+        for i in 0..n {
+            if from + i >= o.len() { break }
+            if i % 32 == 0 {
+                let q = i.to_f32() / SLOW
+                w = f * off * (1.0 + 0.0030 * std.f32.sin(q * (24.0 + 3.0 * j.to_f32()) + s)) / SLOW
+                want = loud * swell(q, long, up, down) * (0.80 + 0.20 * std.f32.sin(q * 0.83 + s)) * (if b.tide > 0.0 { 0.62 - 0.38 * std.f32.cos(std.f32.TAU * (t + q) / b.tide) } else { 1.0f32 })
+            }
+            e += (want - e) * 0.02
+            p += w
+            if p >= 1.0 { p -= 1.0 }
+            let two = std.f32.fract(p * 2.0)
+            let y = round(p) + bright * (0.5 * round(two) + 0.33 * round(std.f32.fract(p * 3.0)) + bright * (0.25 * round(std.f32.fract(two * 2.0)) + 0.2 * round(std.f32.fract(p * 5.0))))
+            o[from + i] = o[from + i] + y * e
+        }
+    }
+}
+/// Something low that is always there. The speaker cannot hold it, and only purrs with it now and then.
+fn Band.ground(b: Band, mut o: [f32], t: f32, long: f32, x: f32, loud: f32) {
+    if b.part > 0 { b.bowed(mut o, t, long, x, loud * 0.8, 2.5, 2.5, 0.80); return }
+    let at = t + 1.0
+    while at + 5.0 < t + long { purr(mut o, at, 5.0, hz(x + 12.0), 0.022, 0.0); at += 11.0 }
+}
+/// Several bows at once, on notes that do not belong together.
+fn Band.cluster(b: Band, mut o: [f32], t: f32, long: f32, notes: [f32], loud: f32, up: f32, down: f32) {
+    for i in 0..notes.len() { if b.part == 0 { if i < 2 { purr(mut o, t + i.to_f32() * 0.11, long, hz(notes[i]), 0.020, 0.004) } } else { b.bowed(mut o, t + i.to_f32() * 0.25, long - i.to_f32() * 0.25, notes[i], loud * 1.7, up, down, 0.55) } }
+}
+
+/// A wet finger on the rim of a glass. It leans from ear to ear.
+fn Band.glass(b: Band, mut o: [f32], t: f32, long: f32, x: f32, loud: f32) {
+    if b.part == 0 { purr(mut o, t, long, hz(x), 0.024, 0.0); return }
+    let from = when(t)
+    let n = when(long)
+    let f = hz(x) / SLOW
+    let p = 0.0f32
+    let q = 0.3f32
+    let lean = if b.part == 1 { 0.0f32 } else { 2.6f32 }
+    let e = 0.0f32
+    let want = 0.0f32
+    for i in 0..n {
+        if from + i >= o.len() { return }
+        if i % 32 == 0 { let s = i.to_f32() / SLOW; want = loud * 1.5 * swell(s, long, long * 0.42, long * 0.5) * (0.74 + 0.26 * std.f32.sin(s * 11.5 + lean)) }
+        e += (want - e) * 0.02
+        p += f
+        q += f * 1.0021
+        if p >= 1.0 { p -= 1.0 }
+        if q >= 1.0 { q -= 1.0 }
+        o[from + i] = o[from + i] + e * (round(p) + 0.6 * round(q) + 0.10 * round(std.f32.fract(p * 2.0)))
+    }
+}
+
+/// A voice, or a saw, or neither. Each note is a pitch, when it begins and how long it is held; it slides from one to the next.
+fn Band.ghost(b: Band, mut o: [f32], notes: [(f32, f32, f32)], up: f32, loud: f32, pan: f32) {
+    if notes.len() == 0 { return }
+    if b.part == 0 { for n in notes { pulse(mut o, n.1, n.2 * 0.92, hz(n.0 + up), hz(n.0 + up), 0.075 * std.f32.min(loud * 12.0, 1.0), 0.03, 0.012) } ; return }
+    let start = notes[0].1
+    let end = notes[notes.len() - 1].1 + notes[notes.len() - 1].2
+    let from = when(start)
+    let n = when(end - start)
+    let l = loud * 2.1 * b.hears(pan)
+    let p = 0.0f32
+    let f = hz(notes[0].0 + up) * 0.97
+    let e = 0.0f32
+    let at: u64 = 0
+    let want = 0.0f32
+    let to = f
+    let shake = 0.0f32
+    for i in 0..n {
+        if from + i >= o.len() { return }
+        if i % 32 == 0 {
+            let x = start + i.to_f32() / SLOW
+            while at + 1 < notes.len() && x >= notes[at + 1].1 { at += 1 }
+            let v = notes[at]
+            let since = x - v.1
+            to = hz(v.0 + up)
+            // it has to find each note, and only then begins to tremble
+            f += (to - f) * 0.013
+            shake = 0.013 * world.smooth(0.35, 1.3, since) * std.f32.sin(x * 33.0) + 0.002 * std.f32.sin(x * 2.3)
+            want = l * swell(since, v.2, 0.45, std.f32.min(v.2 * 0.5, 1.4)) * (0.85 + 0.15 * std.f32.sin(x * 33.0 + 1.0))
+        }
+        e += (want - e) * 0.004
+        p += f * (1.0 + shake) / SLOW
+        if p >= 1.0 { p -= 1.0 }
+        let two = std.f32.fract(p * 2.0)
+        o[from + i] = o[from + i] + e * (round(p) + 0.26 * round(two) + 0.09 * round(std.f32.fract(p * 3.0)) + 0.05 * round(std.f32.fract(two * 2.0)))
+    }
+}
+
+/// Breath: noise through something as narrow as a throat. With `q` large it has a pitch.
+fn Band.breath(b: Band, mut o: [f32], mut d: Dice, t: f32, long: f32, f0: f32, f1: f32, q: f32, loud: f32, up: f32, down: f32) {
+    let r = d.fork()
+    if b.part == 0 { let n = (long * 26.0 * std.f32.min(loud * 4.0, 1.0)).to_u64(); for _ in 0..n { let x = r.next(); if r.next() < swell(x * long, long, up, down) { pulse(mut o, t + x * long, 0.0021, 480.0, 480.0, 0.10, 0.10, 0.0) } } ; return }
+    if b.part == 2 { let _ = r.fork(); r.s = r.s ^ 0x5bd1e995 }
+    let low = 0.0f32
+    let band = 0.0f32
+    let damp = 1.0 / (0.5 + q)
+    let g = 0.0f32
+    let e = 0.0f32
+    let from = when(t)
+    for i in 0..when(long) {
+        if from + i >= o.len() { return }
+        if i % 32 == 0 {
+            let x = i.to_f32() / SLOW
+            g = 2.0 * std.f32.sin(std.f32.PI * std.f32.min(f0 * std.f32.exp(std.f32.ln(f1 / f0) * x / long) * (1.0 + 0.012 * std.f32.sin(x * 1.9 + b.part.to_f32())), 3300.0) / SLOW)
+            e = loud * swell(x, long, up, down) * std.f32.sqrt(damp)
+        }
+        let high = r.wild() - low - damp * band
+        band += g * high
+        low += g * band
+        o[from + i] = o[from + i] + band * e
+    }
+}
+
+/// Something very large settling, a long way down: four voices of iron that do not agree.
+fn Band.groan(b: Band, mut o: [f32], mut d: Dice, t: f32, long: f32, x: f32, loud: f32) {
+    if b.part == 0 { let _ = d.fork(); pulse(mut o, t, long * 0.5, hz(x + 12.0), hz(x + 11.4), 0.0, 0.05, 0.0); pulse(mut o, t + long * 0.5, long * 0.5, hz(x + 11.4), hz(x + 10.5), 0.05, 0.0, 0.0); return }
+    let f = hz(x)
+    for m in [1.0f32, 1.51, 2.37, 3.62] { b.breath(mut o, mut d, t + 0.2 * (m - 1.0), long - 0.2 * (m - 1.0), f * m, f * m * 0.955, 42.0, loud / m, long * 0.35, long * 0.5) }
+    b.bowed(mut o, t, long, x, loud * 0.16, long * 0.4, long * 0.5, 0.9)
+}
+
+/// One blow from below.
+fn Band.boom(b: Band, mut o: [f32], mut d: Dice, t: f32, loud: f32) {
+    if b.part == 0 { let _ = d.fork(); pulse(mut o, t, 0.9, 96.0, 34.0, 0.42 * loud, 0.03, 0.0); return }
+    for m in [(38.0f32, 1.10f32, 0.60f32), (57.0, 0.70, 0.45), (86.0, 0.42, 0.34), (129.0, 0.24, 0.22), (208.0, 0.12, 0.12)] { bell(mut o, t, m.0, m.1, m.2 * loud) }
+    b.breath(mut o, mut d, t, 1.6, 150.0, 45.0, 0.4, loud * 0.35, 0.02, 1.4)
+}
+/// Two beats of something that is not his own heart.
+fn Band.heart(b: Band, mut o: [f32], t: f32, loud: f32) {
+    if b.part == 0 { pulse(mut o, t, 0.07, 92.0, 60.0, 0.24 * loud, 0.05, 0.0); pulse(mut o, t + 0.30, 0.06, 80.0, 52.0, 0.16 * loud, 0.03, 0.0); return }
+    for k in [(0.0f32, 1.0f32), (0.30, 0.66)] { bell(mut o, t + k.0, 52.0, 0.110, 0.55 * loud * k.1); bell(mut o, t + k.0, 83.0, 0.080, 0.55 * loud * k.1); bell(mut o, t + k.0, 137.0, 0.050, 0.42 * loud * k.1); bell(mut o, t + k.0, 221.0, 0.026, 0.30 * loud * k.1) }
+}
+
+/// The paper cone of a small speaker: nothing low gets out of it, and nothing very high.
+fn cone(mut o: [f32]) {
+    let a = 0.0f32
+    let c = 0.0f32
+    let y = 0.0f32
+    let z = 0.0f32
+    for i in 0..o.len() {
+        // no louder than on
+        let x = std.f32.min(o[i], 1.0)
+        a += (x - a) * 0.020
+        c += (x - a - c) * 0.020
+        y += (x - a - c - y) * 0.62
+        z += (y - z) * 0.62
+        o[i] = z
+    }
+}
+
+/// The room all of it is played in: as wide as the mountain, and different on each side.
+fn vault(mut o: [f32], side: u64, tail: f32, wet: f32) {
+    let spans: [u64; 8] = if side == 1 { [887, 1013, 1151, 1277, 1429, 1583, 1721, 1867] } else { [907, 1031, 1129, 1301, 1409, 1601, 1741, 1847] }
+    let sum = Vec.filled<f32>(o.len(), 0.0f32)
+    for j in 0..8u64 {
+        let n = spans[j]
+        let back = std.f32.exp(0.0 - 6.9 * n.to_f32() / (tail * SLOW))
+        let line = Vec.filled<f32>(n, 0.0f32)
+        let low = 0.0f32
+        let p: u64 = 0
+        let sign = if (j / 2 + j) % 2 == 0 { 1.0f32 } else { -1.0f32 }
+        for i in 0..o.len() {
+            let y = line[p]
+            low += (y - low) * 0.52
+            line[p] = o[i] + low * back
+            sum[i] = sum[i] + y * sign
+            p += 1
+            if p == n { p = 0 }
+        }
+    }
+    let short: [u64; 3] = if side == 1 { [113, 347, 73] } else { [127, 331, 67] }
+    for j in 0..3u64 {
+        let line = Vec.filled<f32>(short[j], 0.0f32)
+        let p: u64 = 0
+        for i in 0..o.len() {
+            let y = line[p]
+            let x = sum[i] + y * 0.62
+            line[p] = x
+            sum[i] = y - x * 0.62
+            p += 1
+            if p == short[j] { p = 0 }
+        }
+    }
+    for i in 0..o.len() { o[i] = o[i] + sum[i] * wet * 0.24 }
+}
+
+// ---- the pieces ---------------------------------------------------------------------------------
+
+/// Nell's tune, a line at a time: a pitch, and the beat it falls on.
+const LINE_1: [(f32, f32); 5] = [(12.0, 0.0), (15.0, 2.0), (14.0, 3.0), (10.0, 5.0), (12.0, 6.0)]
+const LINE_2: [(f32, f32); 6] = [(12.0, 0.0), (15.0, 1.0), (19.0, 2.0), (17.0, 3.0), (15.0, 5.0), (14.0, 6.0)]
+const LINE_3: [(f32, f32); 8] = [(12.0, 0.0), (15.0, 1.0), (19.0, 2.0), (22.0, 3.0), (20.0, 5.0), (19.0, 6.0), (15.0, 9.0), (14.0, 11.0)]
+/// The last one stops a step short of home.
+const LINE_4: [(f32, f32); 6] = [(17.0, 0.0), (15.0, 1.0), (14.0, 2.0), (15.0, 3.0), (14.0, 4.0), (11.0, 5.0)]
+
+fn Band.line(b: Band, mut o: [f32], mut d: Dice, t: f32, beat: f32, notes: [(f32, f32)], up: f32, loud: f32) {
+    let i: u64 = 0
+    for n in notes {
+        // it is wound by hand, and it is running down
+        let late = 0.035 * d.next() + 0.012 * n.1 * n.1 * 0.2
+        let l = loud * (0.80 + 0.20 * d.next())
+        b.box(mut o, mut d, t + n.1 * beat + late, n.0 + up, l, if i % 2 == 0 { -0.40f32 } else { 0.40f32 })
+        i += 1
+    }
+}
+
+/// Written to the film: a warm valley, the furnace blown out, the dark, the pod, and then somebody knocking.
+fn opening(b: Band, mut o: [f32], mut d: Dice) {
+    b.ground(mut o, 0.0, 20.0, -12.0, 0.072)
+    b.ground(mut o, 0.0, 9.0, -5.0, 0.036)
+    b.breath(mut o, mut d, 0.0, 19.0, 440.0, 415.0, 30.0, 0.10, 5.0, 6.0)
+    b.line(mut o, mut d, 0.9, 0.86, LINE_1[..], 0.0, 1.0)
+    b.glass(mut o, 2.6, 4.4, 27.0, 0.030)
+    // he comes down the stairs, and blows it out
+    b.breath(mut o, mut d, 5.4, 2.6, 260.0, 2300.0, 0.6, 0.20, 1.2, 1.2)
+    b.boom(mut o, mut d, 6.6, 1.0)
+    b.ground(mut o, 6.8, 6.0, -11.0, 0.060)
+    b.cluster(mut o, 7.2, 5.6, [12.0f32, 13.0, 18.0], 0.026, 2.2, 2.4)
+    b.glass(mut o, 8.4, 3.8, 30.0, 0.022)
+    // the dark, and something in it that knows the tune
+    b.groan(mut o, mut d, 10.7, 5.5, -17.0, 0.34)
+    b.ghost(mut o, [(12.0f32, 11.0f32, 1.3f32), (15.0, 12.3, 1.2), (19.0, 13.5, 2.1), (17.0, 15.6, 1.2), (15.0, 16.8, 0.9), (13.0, 17.7, 2.4)][..], 0.0, 0.060, 0.25)
+    b.breath(mut o, mut d, 14.6, 5.2, 622.0, 587.0, 45.0, 0.13, 2.4, 1.6)
+    b.cluster(mut o, 17.4, 2.7, [24.0f32, 25.0, 26.0], 0.020, 2.3, 0.35)
+    // a warm thing in a cold house
+    b.ground(mut o, 19.4, 9.0, -9.0, 0.060)
+    for x in [3.0f32, 7.0, 10.0] { b.bowed(mut o, 19.6, 5.4, x, 0.030, 1.4, 2.2, 0.35) }
+    b.line(mut o, mut d, 20.3, 0.80, LINE_3[..], 0.0, 0.85)
+    for x in [-4.0f32, 3.0, 7.0, 12.0] { b.bowed(mut o, 23.8, 5.6, x, 0.032, 1.6, 2.4, 0.40) }
+    b.glass(mut o, 24.4, 4.4, 19.0, 0.030)
+    // and quiet, so that the pipe can be heard
+    b.ground(mut o, 29.6, 7.4, -12.0, 0.022)
+    b.heart(mut o, 31.9, 0.55)
+    b.cluster(mut o, 31.6, 5.2, [11.0f32, 12.0], 0.020, 2.0, 2.4)
+    b.line(mut o, mut d, 32.3, 0.78, [(14.0f32, 0.0f32), (11.0, 1.0)][..], 0.0, 0.75)
+}
+
+/// The kitchen, with one cup too many on the table.
+fn home(b: Band, mut o: [f32], mut d: Dice) {
+    let all = ROUND[1] + OVER
+    b.sea(1).ground(mut o, 0.0, all, -12.0, 0.060)
+    b.sea(1).bowed(mut o, 0.0, all, -5.0, 0.018, 0.2, 0.2, 0.5)
+    b.line(mut o, mut d, 3.0, 1.02, LINE_1[..], 0.0, 1.0)
+    b.glass(mut o, 11.5, 6.0, 31.0, 0.020)
+    b.groan(mut o, mut d, 14.0, 6.0, -10.0, 0.15)
+    b.line(mut o, mut d, 20.0, 1.02, LINE_2[..], 0.0, 0.9)
+    b.cluster(mut o, 28.0, 9.0, [12.0f32, 13.0], 0.016, 4.0, 4.0)
+    b.glass(mut o, 31.0, 6.5, 32.0, 0.018)
+    b.line(mut o, mut d, 39.0, 1.10, LINE_4[..], 0.0, 0.85)
+    b.breath(mut o, mut d, 44.0, 9.0, 587.0, 554.0, 50.0, 0.09, 4.0, 4.0)
+    b.groan(mut o, mut d, 48.0, 7.0, -12.0, 0.17)
+    b.line(mut o, mut d, 54.0, 1.2, [(12.0f32, 0.0f32), (13.0, 2.0)][..], 0.0, 0.6)
+    b.glass(mut o, 55.0, 6.0, 25.0, 0.022)
+}
+
+/// The ledge: too much sky.
+fn snow(b: Band, mut o: [f32], mut d: Dice) {
+    let all = ROUND[2] + OVER
+    b.sea(2).ground(mut o, 0.0, all, -12.0, 0.060)
+    b.sea(2).bowed(mut o, 0.0, all, -5.0, 0.026, 0.2, 0.2, 0.5)
+    b.breath(mut o, mut d, 0.0, 16.0, 880.0, 830.0, 50.0, 0.10, 6.0, 7.0)
+    b.ghost(mut o, [(12.0f32, 5.0f32, 3.0f32), (15.0, 8.0, 1.6), (14.0, 9.6, 2.8), (10.0, 12.4, 1.6), (12.0, 14.0, 5.5)][..], 0.0, 0.058, -0.3)
+    b.glass(mut o, 12.0, 7.0, 36.0, 0.014)
+    b.boom(mut o, mut d, 21.5, 0.40)
+    b.cluster(mut o, 22.0, 10.0, [19.0f32, 20.0, 26.0], 0.013, 4.5, 4.5)
+    b.breath(mut o, mut d, 24.0, 15.0, 1175.0, 1109.0, 55.0, 0.08, 6.0, 7.0)
+    b.line(mut o, mut d, 31.0, 1.25, LINE_2[..], 0.0, 0.55)
+    // the same again, upside down
+    b.ghost(mut o, [(12.0f32, 40.0f32, 3.0f32), (9.0, 43.0, 1.6), (10.0, 44.6, 2.8), (13.0, 47.4, 1.8), (12.0, 49.2, 5.6)][..], 0.0, 0.052, 0.35)
+    b.glass(mut o, 46.0, 7.0, 37.0, 0.013)
+    b.groan(mut o, mut d, 50.0, 8.0, -14.0, 0.18)
+}
+
+/// Inside the mountain. Mostly it is the mountain.
+fn deep(b: Band, mut o: [f32], mut d: Dice) {
+    let all = ROUND[3] + OVER
+    b.sea(3).ground(mut o, 0.0, all, -12.0, 0.060)
+    b.sea(3).bowed(mut o, 0.0, all, -13.0, 0.034, 0.2, 0.2, 0.8)
+    b.groan(mut o, mut d, 3.0, 8.0, -17.0, 0.34)
+    b.breath(mut o, mut d, 8.0, 9.0, 311.0, 293.0, 40.0, 0.13, 4.0, 4.0)
+    b.heart(mut o, 13.0, 0.42)
+    b.heart(mut o, 14.6, 0.34)
+    b.line(mut o, mut d, 17.5, 1.2, [(15.0f32, 0.0f32), (14.0, 1.0), (11.0, 3.0)][..], 0.0, 0.60)
+    b.cluster(mut o, 23.0, 11.0, [0.0f32, 1.0, 6.0], 0.020, 5.0, 5.0)
+    b.groan(mut o, mut d, 30.0, 9.0, -15.0, 0.30)
+    b.glass(mut o, 36.0, 6.0, 30.0, 0.016)
+    b.line(mut o, mut d, 41.0, 1.3, [(19.0f32, 0.0f32), (18.0, 2.0)][..], 0.0, 0.50)
+    b.breath(mut o, mut d, 43.0, 10.0, 466.0, 440.0, 45.0, 0.12, 4.5, 4.5)
+    b.heart(mut o, 49.0, 0.42)
+    b.heart(mut o, 50.6, 0.34)
+    b.ghost(mut o, [(0.0f32, 52.0f32, 3.2f32), (3.0, 55.2, 1.8), (2.0, 57.0, 2.4), (-1.0, 59.4, 5.0)][..], 0.0, 0.055, 0.2)
+    b.groan(mut o, mut d, 60.0, 8.0, -18.0, 0.34)
+    b.line(mut o, mut d, 65.0, 1.3, [(12.0f32, 0.0f32), (15.0, 1.0), (14.0, 2.0)][..], 0.0, 0.50)
+}
+
+/// His own tune is hers, upside down. Under it something beats, too slowly for anything alive.
+fn wizard(b: Band, mut o: [f32], mut d: Dice) {
+    let all = ROUND[4] + OVER
+    b.sea(4).ground(mut o, 0.0, all, -12.0, 0.044)
+    b.sea(4).bowed(mut o, 0.0, all, -11.0, 0.022, 0.2, 0.2, 0.9)
+    // it has to come round with the rest
+    let every = ROUND[4] / 20.0
+    for i in 0..21u64 { b.heart(mut o, 0.4 + i.to_f32() * every, if i % 4 == 0 { 1.0 } else { 0.75 }) }
+    b.ghost(mut o, [(12.0f32, 3.0f32, 2.6f32), (9.0, 5.6, 1.3), (10.0, 6.9, 2.6), (13.0, 9.5, 1.3), (12.0, 10.8, 4.4)][..], -12.0, 0.085, -0.2)
+    b.cluster(mut o, 8.0, 9.0, [12.0f32, 13.0, 19.0, 20.0], 0.017, 5.5, 2.5)
+    b.glass(mut o, 15.0, 5.0, 30.0, 0.018)
+    b.groan(mut o, mut d, 17.0, 7.0, -17.0, 0.34)
+    b.breath(mut o, mut d, 18.0, 9.0, 622.0, 587.0, 45.0, 0.13, 5.0, 3.0)
+    b.ghost(mut o, [(12.0f32, 24.0f32, 1.3f32), (9.0, 25.3, 1.3), (5.0, 26.6, 1.3), (7.0, 27.9, 2.6), (9.0, 30.5, 1.3), (10.0, 31.8, 4.4)][..], -12.0, 0.085, 0.2)
+    b.cluster(mut o, 29.0, 10.0, [13.0f32, 14.0, 18.0, 25.0], 0.017, 6.5, 2.5)
+    b.boom(mut o, mut d, 39.1, 0.55)
+    b.groan(mut o, mut d, 38.0, 8.0, -16.0, 0.30)
+    b.glass(mut o, 40.0, 5.5, 37.0, 0.014)
+}

@@ -1,0 +1,233 @@
+/// The lift: up the front of the cliff, as far as its cable holds, and down again. It is played at the mouth of the mine itself,
+/// where there is a chip to draw it. And the chute by the furnace, down which one of his dinners goes.
+namespace app
+
+/// Where in the cage the rope is made fast, and how far above that it is worn through.
+const FAST: world.P3 = world.P3 { x: -0.42, y: 2.31, z: 0.0 }
+const WORN: f32 = 1.20
+
+/// The cage, at this moment. It swings out from its frame as it leaves the ground.
+fn cage_now(t: f32) -> world.Pose {
+    let y = world.cage_high(t)
+    let up = world.clamp01((t - world.SETS_OFF) * 2.0)
+    let jolt = if t > world.STOPS { std.f32.exp(0.0 - 1.6 * (t - world.STOPS)) } else { 0.0 }
+    let swing = 0.012 * std.f32.sin(t * 2.1) * up + 0.050 * jolt * std.f32.sin((t - world.STOPS) * 7.0)
+    let tip = 0.010 * std.f32.sin(t * 1.7 + 1.0) * up
+    if t > world.SNAPS { let q = t - world.SNAPS; swing -= 0.13 * q * q; tip += 0.05 * q * q }
+    let rattle = if t > world.SETS_OFF && t < world.STOPS { std.f32.sin(t * 61.0) * 0.0022 + std.f32.sin(t * 83.0) * 0.0016 } else { 0.0 }
+    world.stood(world.LIFT.add(v3(rattle, y, 0.85 * world.smooth(0.2, 2.6, y + (if t > world.SNAPS { 3.0f32 } else { 0.0f32 }))))).about(v3(0.0, 0.0, 1.0), swing).about(v3(1.0, 0.0, 0.0), tip)
+}
+
+/// From one of a row of moments to the next, softly.
+fn keyed(t: f32, at: [(f32, f32)]) -> f32 {
+    if t <= at[0].0 { return at[0].1 }
+    for i in 1..at.len() { if t < at[i].0 { return world.mix(at[i - 1].1, at[i].1, world.smooth(at[i - 1].0, at[i].0, t)) } }
+    at[at.len() - 1].1
+}
+
+/// What he sees of it. He looks out over the valley, then up, and then down.
+fn riding(t: f32) -> View {
+    let c = cage_now(t)
+    let x = keyed(t, [(0.4, 0.06), (1.7, -0.24), (3.2, -0.26), (4.4, 0.04), (6.25, 0.02), (7.0, -0.26), (8.4, -0.24)])
+    let y = keyed(t, [(0.4, 1.80), (6.2, 1.80), (6.9, 1.70), (8.3, 1.70), (8.9, 1.62)])
+    let z = keyed(t, [(0.0, -0.26), (1.7, 0.42), (3.4, 0.46), (4.6, 0.34), (6.2, 0.36), (7.0, 1.04), (8.4, 1.06), (9.0, 0.98)])
+    // his own weight comes and goes with that of the cage
+    let sag = if t > world.STOPS && t < world.SNAPS { 0.10 * std.f32.exp(0.0 - 5.0 * (t - world.STOPS)) * std.f32.sin((t - world.STOPS) * 11.0) } else { 0.0 }
+    let eye = c.point(v3(x, y - sag, z))
+    // out over the valley is half a turn from the cliff
+    let yaw = keyed(t, [(0.3, 2.86), (1.6, 3.75), (2.6, 3.95), (4.2, 3.02), (5.9, 2.96), (6.30, 3.0), (7.05, 6.36), (8.3, 6.34)])
+    let pitch = keyed(t, [(0.3, -0.04), (1.6, -0.52), (2.7, -0.80), (4.3, -0.12), (5.9, -0.10), (6.15, -0.24), (7.0, 1.02), (8.1, 1.09), (8.30, 1.12), (8.85, -1.62), (9.8, -1.70)])
+    let quake: f32 = 0.0
+    for p in world.PARTS_AT { let q = t - p; if q > 0.0 && q < 0.8 { quake += std.f32.exp(0.0 - 9.0 * q) } }
+    if t > world.STOPS && t < world.STOPS + 1.0 { quake += 1.6 * std.f32.exp(0.0 - 6.0 * (t - world.STOPS)) }
+    if t > world.SNAPS { quake += 0.5 + 0.9 * (t - world.SNAPS) }
+    let hum = if t > world.SETS_OFF && t < world.STOPS { 0.05f32 } else { 0.0f32 }
+    let roll = keyed(t, [(5.9, 0.0), (6.1, 0.05), (6.6, -0.03), (8.25, 0.0), (9.0, 0.16), (9.8, 0.42)]) + 0.02 * std.f32.sin(t * 1.3)
+    View {
+        eye, yaw: yaw + std.f32.sin(t * 47.0) * 0.012 * (quake + hum), pitch: pitch + std.f32.sin(t * 53.0 + 1.0) * 0.014 * (quake + hum), roll
+        fov: keyed(t, [(0.0, 0.95), (4.4, 0.86), (6.0, 0.88), (6.9, 0.84), (8.1, 0.56), (8.3, 0.60), (8.8, 1.02), (9.8, 1.18)]), focus: 6.0, lens: 0.0
+    }
+}
+
+/// Whether he lies at the foot of the lift.
+fn App.lying(a: App) -> bool { a.game.dead && a.game.by_fall && a.died >= 0.0 && a.at_room == world.MOUTH }
+/// The last he sees of it: the world on its side, what is left of the cage, and Nell's arrow, pointing the other way.
+fn App.laid(a: App) -> View {
+    let t = std.f32.max(a.died, 0.0)
+    let breath = std.f32.sin(t * 1.6) * 0.006 * std.f32.exp(0.0 - t * 0.4)
+    View { eye: v3(4.55, 0.46 + breath, -4.75), yaw: -0.58, pitch: -0.11, roll: 0.60 + 0.03 * world.smooth(0.0, 2.0, t), fov: 1.10, focus: 4.0, lens: 0.0 }
+}
+/// What he sees of the place where the view is made of photographs of it. They were taken standing up, so his head is on its side
+/// and no lower than they allow, and he looks where Nell's arrow points: away from what is left of the lift.
+/// Answers where from, which way, how far up, and how far over.
+fn App.floored(a: App, at: world.P3) -> (world.P3, f32, f32, f32) {
+    let t = std.f32.max(a.died, 0.0)
+    let to = v3(-1.23, 1.25, -8.8)
+    let from = at.add(v3(0.0, -0.42, 0.0))
+    let d = to.sub(from)
+    (from, std.f32.atan2(d.x, 0.0 - d.z), std.f32.atan2(d.y, std.f32.sqrt(d.x * d.x + d.z * d.z)) + std.f32.sin(t * 1.6) * 0.004, 1.16 + 0.05 * world.smooth(0.0, 2.5, t))
+}
+/// A photograph of the place as he sees it then: darker, and not at all while his eyes are shut.
+fn App.dimmed(a: App, mut out: [u32], open: f32) {
+    let k = (a.eyelids() * open * 215.0).to_u32()
+    for i in 0..out.len() { let c = out[i]; out[i] = 0xff000000 | (((c & 0xff00ff) * k >> 8) & 0xff00ff) | (((c & 0xff00) * k >> 8) & 0xff00) }
+}
+/// Whether the cage has left the mine, or is not what it was.
+fn App.hoisted(a: App) -> bool { a.at_room == world.MOUTH && (a.film == "fall" || a.lying()) }
+/// How much of the picture there is: none from the moment it hits the ground until he opens his eyes.
+fn App.eyelids(a: App) -> f32 {
+    if a.lying() { return world.smooth(0.25, 1.9, a.died) }
+    let (take, t) = a.part()
+    if take == 10 && t >= world.HITS { 0.0 } else { 1.0 }
+}
+
+fn App.mine(a: App, mut s: Shot) {
+    let t = a.time
+    let (take, at) = a.part()
+    if a.lying() { a.wrecked(mut s); return }
+    if take != 10 {
+        if a.film == "fall" { return }
+        // the lamp in its roof hangs still, and the cable comes down to it white
+        let from = world.LIFT.add(v3(-0.42, 2.40, 0.0))
+        let way = v3(0.0, 1.78, -0.42)
+        let y = way.unit()
+        s.thing(ROPE, world.Pose { x: v3(1.0, 0.0, 0.0), y, z: v3(1.0, 0.0, 0.0).cross(y), at: from }.sized(1.0, way.length() / 3.0, 1.0), -1.0, zero())
+        s.thing(LAMP, world.stood(world.LIFT.add(v3(0.0, 2.27, 0.25))).about(v3(0.0, 0.0, 1.0), 0.02 * std.f32.sin(t * 1.1)).sized(0.62, 0.62, 0.62), -1.0, v3(15.0, 7.4, 2.4).mul(flicker(t, 0.08)))
+        return
+    }
+    let c = cage_now(at)
+    s.thing(CAGE, c, -1.0, zero())
+    let late = at - world.SNAPS
+    let loose = if at > world.STOPS { std.f32.exp(0.0 - 1.3 * (at - world.STOPS)) } else { 0.12 }
+    let hang = c.with(world.stood(v3(0.0, 2.27, 0.25)).about(v3(0.0, 0.0, 1.0), 0.5 * loose * std.f32.sin(at * 6.1) + (if late > 0.0 { 1.5 * late } else { 0.0 })).about(v3(1.0, 0.0, 0.0), 0.3 * loose * std.f32.sin(at * 5.3 + 1.0)))
+    let k = flicker(at * 1.4, 0.14) * (if at > world.STOPS && at < world.STOPS + 0.5 { 0.55 + 0.45 * std.f32.sin(at * 70.0) } else { 1.0 })
+    s.thing(LAMP, hang.sized(0.62, 0.62, 0.62), -1.0, v3(15.0, 7.4, 2.4).mul(k))
+    let shine = hang.point(v3(0.0, -0.24, 0.0))
+    s.light(glowing(shine, v3(3.6, 1.75, 0.55).mul(k), 0.04, 0.8), 1.0)
+    // ---- the rope, and the place where it is worn through
+    let from = c.point(FAST)
+    let gone: u64 = 0
+    for p in world.PARTS_AT { if at >= p { gone += 1 } }
+    let gap = 0.24 + 0.022 * std.num.min(gone, 5).to_f32() + (if late > 0.0 { late * 9.0 + 16.0 * late * late } else { 0.0 })
+    let low = world.stood(from).about(v3(0.0, 0.0, 1.0), if late > 0.0 { -0.9 * world.smooth(0.0, 0.7, late) } else { 0.0 })
+    s.thing(ROPE, low.sized(1.0, WORN / 3.0, 1.0), -1.0, zero())
+    let end = low.point(v3(0.0, WORN, 0.0))
+    let over = from.add(v3(0.0, WORN + gap, 0.0))
+    let whip = if late > 0.0 { std.f32.sin(late * 24.0) * 0.10 * std.f32.exp(0.0 - 1.5 * late) } else { 0.0 }
+    let foot = over
+    for i in 0..5u64 {
+        let piece = world.stood(foot).about(v3(0.0, 0.0, 1.0), whip / (1.0 + i.to_f32())).yaw(1.3 * i.to_f32())
+        s.thing(ROPE, piece, -1.0, zero())
+        foot = piece.point(v3(0.0, 3.0, 0.0))
+    }
+    // strand by strand
+    for i in 0..6u64 {
+        let turn = i.to_f32() * 1.047 + 0.4
+        let side = v3(std.f32.cos(turn) * 0.0117, 0.0, std.f32.sin(turn) * 0.0117)
+        let q = at - world.PARTS_AT[i]
+        if q < 0.0 {
+            let a0 = end.add(side)
+            let a1 = over.add(side)
+            let d = a1.sub(a0)
+            let y = d.unit()
+            let x = y.cross(v3(0.0, 0.0, 1.0)).unit()
+            s.thing(STAY, world.Pose { x, y: d, z: x.cross(y), at: a0 }, -1.0, zero())
+            continue
+        }
+        // it springs open, and shivers
+        let open = world.smooth(0.0, 0.10, q) + 0.45 * std.f32.exp(0.0 - 5.0 * q) * std.f32.sin(q * 38.0)
+        let bend = world.stood(zero()).yaw(0.0 - turn).about(v3(0.0 - std.f32.sin(turn), 0.0, std.f32.cos(turn)), 0.0 - 0.75 * open)
+        let long = 0.55 + 0.45 * world.clamp01(open)
+        s.thing(CURL, world.Pose { at: end.add(side), ..bend }.sized(long, long, long), -1.0, zero())
+        let back = world.Pose { x: bend.x, y: v3(bend.y.x, 0.0 - bend.y.y, bend.y.z), z: bend.z.mul(-1.0), at: over.add(v3(side.x, 0.0, side.z)) }
+        s.thing(CURL, back.sized(long, long, long), -1.0, zero())
+        // splinters of ice
+        if q < 1.2 { for j in 0..34u64 {
+            let h = i * 53 + j * 7
+            let v = v3(hash(h) - 0.5, hash(h + 1) * 0.6 - 0.1, hash(h + 2) - 0.5).mul(1.0 + 2.4 * hash(h + 3))
+            s.card(0.0, end.add(v3(0.0, gap * 0.5, 0.0)).add(v.mul(q)).add(v3(0.0, -4.9 * q * q, 0.0)), 0.004 + 0.009 * hash(h + 4), 1.0 + hash(h + 5) * 1.6, v3(0.75, 1.05, 1.25).mul(world.clamp01(1.0 - q / 1.2)), 0.0, hash(h) * 6.0 + q * 13.0, 0.0)
+        } }
+    }
+    // it goes up into cloud, which is why nobody at the bottom can see what it hangs from
+    for i in 0..15u64 {
+        let r = i.to_f32() * 2.4 + hash(i * 3 + 1) * 0.7 + at * 0.05
+        let far = 0.4 + 4.6 * std.f32.sqrt(i.to_f32() / 15.0)
+        s.card(2.0, v3(from.x + std.f32.cos(r) * far, world.TOPS + 9.6 + 3.4 * hash(i * 7), from.z + std.f32.sin(r) * far), 2.2 + 1.8 * hash(i * 11), 1.0, v3(0.082, 0.128, 0.172), 0.66, r, hash(i * 13))
+    }
+    if late > 0.0 {
+        // what was lying about in the cage floats
+        for i in 0..90u64 {
+            let p = c.point(v3((hash(i * 3) - 0.5) * 2.6, 0.4 + 2.6 * hash(i * 5) + late * (0.5 + 1.8 * hash(i * 7)), (hash(i * 11) - 0.2) * 2.6))
+            s.card(0.0, p, 0.004 + 0.007 * hash(i * 13), 1.0 + 2.5 * late, v3(0.50, 0.75, 0.92).mul(0.5 + 0.5 * std.f32.sin(at * 9.0 + i.to_f32())), 0.0, 0.0, 0.0)
+        }
+    }
+}
+
+/// What is left of it.
+fn App.wrecked(a: App, mut s: Shot) {
+    let t = a.died
+    let at = world.stood(world.LIFT.add(v3(0.0, 0.0, 0.85))).yaw(0.35)
+    s.thing(WRECK, at, -1.0, zero())
+    // its lamp has rolled clear. It burns for a while yet
+    let lamp = v3(3.62, 0.14, -7.05)
+    let k = (0.30 + 0.70 * std.f32.exp(0.0 - t * 0.35)) * (0.72 + 0.28 * std.f32.sin(t * 13.0) * std.f32.sin(t * 5.7 + 1.0))
+    s.thing(LAMP, world.stood(lamp).about(v3(0.0, 0.0, 1.0), 1.62).about(v3(1.0, 0.0, 0.0), 0.5).sized(0.62, 0.62, 0.62), -1.0, v3(15.0, 7.4, 2.4).mul(k))
+    s.light(glowing(lamp.add(v3(0.24, 0.16, 0.0)), v3(3.0, 1.45, 0.46).mul(k), 0.04, 0.7), 1.0)
+    // and the pod, good for one use, and still not used
+    let pod = v3(4.12, 0.15, -6.42)
+    let beat = 0.95 + 0.05 * std.f32.sin(t * 2.2) * std.f32.sin(t * 5.1)
+    if a.game.pod {
+        s.thing(POD, world.stood(pod).about(v3(0.0, 0.0, 1.0), 1.35).about(v3(0.0, 1.0, 0.0), 0.8), -1.0, v3(6.0, 2.0, 1.0).mul(if a.game.warm { beat } else { 0.0 }))
+        if a.game.warm { s.light(glowing(pod.add(v3(0.0, 0.16, 0.10)), v3(0.80, 0.28, 0.13).mul(beat), 0.04, 0.6), 1.0) }
+    }
+    // the snow it threw up comes down again
+    for i in 0..26u64 {
+        let r = hash(i * 3) * std.f32.TAU
+        let v = 0.5 + 2.2 * hash(i * 5)
+        let k = world.clamp01(t / (4.0 + 3.0 * hash(i * 7)))
+        s.card(2.0, at.at.add(v3(std.f32.cos(r) * v * std.f32.sqrt(k), 0.3 + 1.5 * hash(i * 11) * std.f32.sqrt(k) - 0.5 * k, std.f32.sin(r) * v * std.f32.sqrt(k))), 0.5 + 1.1 * k, 1.0, v3(0.16, 0.19, 0.22), 0.30 * (1.0 - k) * (1.0 - k), r, hash(i * 13))
+    }
+    for i in 0..70u64 {
+        let q = std.f32.fract(hash(i * 5) + t * (0.10 + 0.10 * hash(i * 3)))
+        s.card(0.0, v3(at.at.x - 3.0 + 6.0 * hash(i * 7), 3.4 * (1.0 - q), at.at.z - 1.0 + 4.6 * hash(i * 11)), 0.006, 1.0, v3(0.34, 0.50, 0.62).mul(0.5 + 0.5 * std.f32.sin(t * 5.0 + i.to_f32())), 0.0, 0.0, 0.0)
+    }
+}
+
+// ---- the dinner chute ---------------------------------------------------------------------------
+
+/// How long a dinner is in the air, from when he throws it.
+const FED: f32 = 0.62
+/// How far the flap is open.
+fn App.gape(a: App) -> f32 {
+    if a.act == "feed" { let t = a.act_t; return world.smooth(0.42, 0.62, t) * world.smooth(1.15, 0.80, t) + 0.16 * std.f32.exp(0.0 - 5.0 * std.f32.max(t - 1.12, 0.0)) * std.f32.abs(std.f32.sin((t - 1.12) * 13.0)) * (if t > 1.12 { 1.0f32 } else { 0.0f32 }) }
+    if a.act == "flap" { let t = a.act_t; return world.smooth(0.10, 0.45, t) * world.smooth(2.3, 1.95, t) + 0.12 * std.f32.exp(0.0 - 5.0 * std.f32.max(t - 2.28, 0.0)) * std.f32.abs(std.f32.sin((t - 2.28) * 13.0)) * (if t > 2.28 { 1.0f32 } else { 0.0f32 }) }
+    0.0
+}
+fn App.dinner(a: App, mut s: Shot, cam: pano.Camera) {
+    let at = world.stood(world.CHUTE).yaw(std.f32.PI)
+    s.thing(CHUTE, at, -1.0, zero())
+    s.thing(FLAP, at.with(world.stood(v3(0.012, 0.225, 0.0)).about(v3(0.0, 0.0, 1.0), 0.0 - 1.25 * a.gape())), -1.0, zero())
+    if a.act == "feed" && a.act_t < FED + 0.35 && a.u >= 1.0 {
+        let k = a.act_t / FED
+        let from = cam.at.add(cam.ahead.mul(0.42)).add(cam.right.mul(-0.16)).add(cam.up.mul(-0.26))
+        let to = at.point(v3(-0.10, 0.02, 0.0))
+        let p = if k < 1.0 { world.P3.lerp(from, to, k).add(v3(0.0, 0.85 * k * (1.0 - k), 0.0)) } else { to.add(v3(-0.10 * (k - 1.0), -2.0 * (k - 1.0) * (k - 1.0), 0.0)) }
+        s.thing(MEAL, world.stood(p).about(v3(0.3, 0.2, 1.0), a.act_t * 5.0), -1.0, zero())
+    }
+}
+/// The same thing where there is no chip to draw it: an iron box of three flat sides, and a pipe under it.
+fn App.old_chute(mut a: App, mut out: [u32], eye: pano.Camera, wide: u64, high: u64) {
+    a.iron.cast(real.IRON)
+    a.front.cast(if a.gape() > 0.4 { real.AJAR } else { real.SHUT })
+    let c = world.CHUTE
+    let top = c.y + 0.48
+    let down = v3(0.0, -0.82, 0.0)
+    let glow = if a.game.won { 1.5f32 } else { 1.0f32 }
+    // the pipe turns whichever way it is looked at from
+    let d = eye.at.sub(c)
+    let side = v3(d.z, 0.0, 0.0 - d.x).unit().mul(0.30)
+    a.iron.lay(mut out, a.warp.far, eye, wide, high, v3(c.x, c.y - 0.30, c.z).sub(side.mul(0.5)), side, v3(0.0, 0.32 - c.y, 0.0), v3(0.62, 0.58, 0.66).mul(glow), true)
+    if d.z > 0.33 { a.iron.lay(mut out, a.warp.far, eye, wide, high, v3(c.x - 0.30, top, c.z + 0.33), v3(0.60, 0.0, 0.0), down, v3(0.66, 0.68, 0.84).mul(glow), true) }
+    if d.z < -0.33 { a.iron.lay(mut out, a.warp.far, eye, wide, high, v3(c.x + 0.30, top, c.z - 0.33), v3(-0.60, 0.0, 0.0), down, v3(0.80, 0.66, 0.70).mul(glow), true) }
+    if d.x < -0.30 { a.front.lay(mut out, a.warp.far, eye, wide, high, v3(c.x - 0.30, top, c.z - 0.33), v3(0.0, 0.0, 0.66), down, v3(0.98, 0.86, 0.96).mul(glow), true) }
+}

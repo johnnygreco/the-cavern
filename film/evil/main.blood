@@ -1,0 +1,448 @@
+/// The realistic half of the game: path-traced panoramas of every room, rendered face by face.
+namespace bloodshot.evil
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn q(p: world.P3) -> bloodshot.V3 { bloodshot.v3(p.x, p.y, p.z) }
+
+@derive(Copy)
+pub struct Setup { pub reel: i64, pub room: i64, pub layer: i64, pub act: i64, pub spp: i64, pub fov: f32, pub fine: f32, pub carve: f32, pub gone: i64 }
+
+pub struct Studio {
+    priv setup: Setup
+    priv kit: Kit
+    priv cast: Option<Cast>
+    priv gear: Option<Gear>
+    priv pieces: Vec<Piece>
+    priv skins: Vec<bloodshot.Material3D>
+    priv pod: (bloodshot.MeshId, bloodshot.MeshId)
+    priv sword: (bloodshot.MeshId, bloodshot.MeshId)
+    priv card: bloodshot.MeshId
+    priv door: Vec<Piece>
+    priv stream: Option<bloodshot.MeshId>
+    priv yard: Option<bloodshot.MeshId>
+    priv fist: Option<Fist>
+    /// Whoever is at the front door at the end of it all.
+    priv visit: Option<Visit>
+    priv sky: bloodshot.Map3D
+}
+
+/// Not a room: the player's own hands, on nothing. Frame 0 has the pod lit, frame 1 has it dark, frame 2 is the other hand and the sword.
+const HAND: u64 = 6
+
+/// A take of a film brings its own room.
+priv fn room_of(s: Setup) -> u64 { if s.reel > 0 { take_room(s.reel.to_u64()) } else { s.room.to_u64() } }
+
+/// One view of the shoot: where the camera stands and which way it looks.
+@derive(Copy)
+pub struct View { pub eye: world.P3, pub dir: world.P3, pub up: world.P3, pub fov: f32 }
+
+/// One of six cube faces, +X -X +Y -Y +Z -Z, on a cube turned by `yaw`.
+pub fn face(eye: world.P3, k: u64, yaw: f32, fov: f32) -> View {
+    View { eye, dir: world.out_of_cube(world.FACE_DIR[k], yaw), up: world.out_of_cube(world.FACE_UP[k], yaw), fov }
+}
+
+priv fn aim(from: world.P3, to: world.P3, fov: f32) -> View {
+    let d = to.sub(from)
+    View { eye: from, dir: d.mul(1.0 / d.length()), up: world.p3(0.0, 1.0, 0.0), fov }
+}
+
+/// Frames count posts and faces: frame = post * 6 + face.
+/// A negative `act` leaves the room as it is; otherwise the frame picks a moment of the wizard's performance
+/// or a state of the gate, always on the front face: frame = post * 100 + moment. An `act` of 1 turns straight to the
+/// wizard instead, level, as near as `fov` brings him.
+@derive(Copy)
+struct Shot { view: View, moment: u64 }
+
+priv fn shot_at(frame: u64, s: Setup) -> Shot {
+    let room = room_of(s)
+    if room == HAND && frame == 2 { return Shot { view: View { eye: world.p3(0.0, 0.0, 0.0), dir: world.p3(-0.400, 0.055, -0.915), up: world.p3(0.0, 1.0, 0.0), fov: s.fov }, moment: frame } }
+    if room == HAND { return Shot { view: View { eye: world.p3(0.0, 0.0, 0.0), dir: world.p3(0.400, -0.352, -0.828), up: world.p3(0.0, 1.0, 0.0), fov: s.fov }, moment: frame } }
+    if s.act >= 0 {
+        let p = world.post(room, frame / 100)
+        return Shot { view: face(p.at, 5, if s.act == 1 { world.heading(p.at, q3(wizard_home())) } else { p.yaw }, s.fov), moment: frame % 100 }
+    }
+    let p = world.post(room, frame / 6)
+    Shot { view: face(p.at, frame % 6, p.yaw, s.fov), moment: 0 }
+}
+
+priv fn q3(a: bloodshot.V3) -> world.P3 { world.p3(a.x, a.y, a.z) }
+
+/// Where a dwarf fell: his feet, which way his head lies, and how he rolled.
+@derive(Copy)
+struct Fallen { at: world.P3, toward: world.P3, roll: f32, pose: u64, size: f32 }
+
+/// Placed over the painted silhouettes.
+const FALLEN: [Fallen; 6] = [
+    Fallen { at: world.P3 { x: 0.98, y: 0.02, z: -8.9 }, toward: world.P3 { x: -1.0, y: -0.06, z: 0.12 }, roll: 0.5, pose: 0, size: 1.08 }
+    Fallen { at: world.P3 { x: 3.55, y: 1.33, z: -12.4 }, toward: world.P3 { x: 1.0, y: 0.04, z: -0.10 }, roll: -0.3, pose: 1, size: 1.0 }
+    Fallen { at: world.P3 { x: 0.72, y: -0.10, z: -5.75 }, toward: world.P3 { x: 1.0, y: 0.16, z: -0.30 }, roll: 0.2, pose: 2, size: 1.0 }
+    Fallen { at: world.P3 { x: 2.55, y: 0.44, z: -8.05 }, toward: world.P3 { x: 0.45, y: 0.30, z: -1.0 }, roll: 0.9, pose: 1, size: 0.95 }
+    Fallen { at: world.P3 { x: 4.35, y: 1.20, z: -10.9 }, toward: world.P3 { x: 0.35, y: 0.24, z: -1.0 }, roll: -0.7, pose: 0, size: 0.95 }
+    Fallen { at: world.P3 { x: 7.0, y: 2.50, z: -15.2 }, toward: world.P3 { x: 1.0, y: 0.03, z: 0.05 }, roll: 0.3, pose: 2, size: 1.0 }
+]
+
+priv fn lay(f: Fallen) -> bloodshot.Transform3D {
+    let ground = world.cavern_ground(f.at.x + f.toward.x * 0.5, f.at.z + f.toward.z * 0.5)
+    let along = q(f.toward).unit()
+    // on his back: the face looks up, turned by the roll
+    let side = v(0.0, 1.0, 0.0).cross(along).unit()
+    let face = along.cross(side).mul(-1.0)
+    let c = std.f32.cos(f.roll)
+    let s = std.f32.sin(f.roll)
+    let z = face.mul(c).add(side.mul(s))
+    let x = along.cross(z)
+    bloodshot.Transform3D { x: x.mul(f.size), y: along.mul(f.size), z: z.mul(f.size), origin: v(f.at.x, ground + 0.13, f.at.z) }
+}
+
+/// How the wizard moves. 0-7 breathe in a loop, 8-19 raise the scepter in three pulses,
+/// 20-21 loose the bolt, 22-27 lower it again. 28 is what is left when the pod has done its work.
+priv fn performance(m: u64, yaw: f32, eye: bloodshot.V3) -> WizardPose {
+    if m == 28 { return WizardPose { yaw, look: eye, bob: -0.10, tilt: 0.16, melt: 1.0, glow: 0.0 } }
+    if m < 8 {
+        let a = m.to_f32() / 8.0 * std.f32.TAU
+        return WizardPose { yaw, look: eye, bob: 0.030 * std.f32.sin(a), tilt: 0.022 * std.f32.sin(a + 1.1) - 0.0196, peer: 0.25 + 0.15 * std.f32.sin(a + 2.0), glow: 0.75 }
+    }
+    if m < 20 {
+        let k = (m - 8).to_f32()
+        let up = world.smooth(-1.5, 11.0, k)
+        // each pulse climbs over four pictures and is brighter than the last
+        let ramp: [f32; 4] = [0.15, 0.55, 1.0, 0.45]
+        return WizardPose { yaw, look: eye, bob: 0.03 + 0.05 * up, tilt: -0.05 * up, aim: 0.60 * up, peer: 0.4 + 0.5 * up, glow: 0.6 + ramp[(m - 8) % 4] * (1.4 + k * 0.28) }
+    }
+    if m < 22 { return WizardPose { yaw, look: eye, bob: 0.02, tilt: 0.10, aim: 1.0, peer: 1.0, glow: if m == 20 { 6.0 } else { 3.0 } } }
+    let k = (m - 21).to_f32() / 7.0
+    WizardPose { yaw, look: eye, bob: 0.02 * (1.0 - k), tilt: 0.10 * (1.0 - k), aim: 1.0 - world.smooth(0.0, 1.0, k), peer: 1.0 - 0.7 * k, glow: 0.4 + 0.35 * k }
+}
+
+priv fn lamp(card: bloodshot.MeshId, mut s: bloodshot.Scene3D, at: bloodshot.V3, tint: bloodshot.V3, radius: f32, scatter: f32) {
+    s.point_light(card, bloodshot.PointLight3D { position: at, intensity: tint, softening2: 0.04, radius, scatter, ignore: 1u8 })
+}
+
+/// The light a room has of its own.
+priv fn light(r: Studio, mut s: bloodshot.Scene3D, room: u64) {
+    match room {
+        world.KITCHEN => {
+            // moon and snow through the window, and one candle's worth on the table
+            s.push_area_light(r.card, bloodshot.AreaLight {
+                position: v(-1.07, 1.56, -5.86), target: v(-0.6, 0.4, -2.2), up: v(0.0, 1.0, 0.0), width: 1.25, height: 1.05
+                flux: v(10.0, 21.0, 30.0), one_sided: true, cast_shadow: false
+            })
+            lamp(r.card, mut s, v(-1.38, 1.02, -4.10), v(1.45, 0.74, 0.26), 0.02, 0.6)
+            lamp(r.card, mut s, v(1.2, 2.35, -1.2), v(0.80, 0.84, 0.86), 0.35, 0.0)
+            lamp(r.card, mut s, v(-1.6, 2.20, -0.6), v(0.44, 0.38, 0.30), 0.35, 0.0)
+        }
+        world.MOUTH => {
+            s.directional(r.card, v(-0.52, -0.60, -0.61), 0.5, v(0.42, 0.66, 0.88))
+            lamp(r.card, mut s, q(world.LIFT).add(v(0.0, 2.02, 0.25)), v(3.6, 1.75, 0.55), 0.04, 0.8)
+        }
+        world.TUNNEL => {
+            let x = world.tunnel_x(-6.85) + 0.35
+            lamp(r.card, mut s, v(x, 1.76, -6.85), v(4.0, 2.5, 1.15), 0.03, 0.8)
+            lamp(r.card, mut s, q(world.VENT).add(v(0.0, -0.22, 0.0)), v(0.9, 4.2, 5.4), 0.15, 0.9)
+            lamp(r.card, mut s, v(0.3, 2.1, 0.8), v(3.2, 6.2, 7.8), 0.20, 0.3)
+            lamp(r.card, mut s, v(0.35, 1.95, -2.1), v(0.40, 0.42, 0.40), 0.20, 0.0)
+        }
+        world.GATE => {
+            s.spot(r.card, bloodshot.Spot3D {
+                center: v(-1.9, 3.7, -3.6), aim: v(0.6, 0.6, -7.3), radiance: v(84.0, 140.0, 180.0), width: 0.5, height: 0.5
+                inner_deg: 17.0, outer_deg: 34.0, scatter: 1.5, camera_visible: false
+            })
+            lamp(r.card, mut s, v(3.15, 2.38, -5.3), v(7.4, 4.5, 2.0), 0.03, 0.7)
+            lamp(r.card, mut s, v(world.GATE_X, 0.9, -11.5), v(0.4, 2.6, 3.4), 0.15, 1.0)
+            lamp(r.card, mut s, v(2.4, 2.9, 0.4), v(0.9, 1.6, 2.1), 0.30, 0.0)
+        }
+        world.FURNACE => {
+            s.spot(r.card, bloodshot.Spot3D {
+                center: v(-3.4, 3.7, -5.0), aim: v(0.2, 1.4, -7.8), radiance: v(120.0, 185.0, 225.0), width: 0.6, height: 0.6
+                inner_deg: 18.0, outer_deg: 36.0, scatter: 1.3, camera_visible: false
+            })
+            let rift = q(world.RIFT)
+            lamp(r.card, mut s, rift, v(0.55, 3.0, 4.0), 0.06, 1.0)
+            lamp(r.card, mut s, rift.add(v(-0.24, 0.05, -1.05)), v(0.25, 1.4, 1.9), 0.06, 0.0)
+            lamp(r.card, mut s, rift.add(v(0.26, 0.05, 1.05)), v(0.25, 1.4, 1.9), 0.06, 0.0)
+            lamp(r.card, mut s, v(-2.6, 3.0, -0.6), v(0.9, 1.7, 2.3), 0.30, 0.0)
+            lamp(r.card, mut s, q(world.CRACK).add(v(0.02, 0.05, 0.24)), v(2.6, 0.62, 0.86), 0.05, 1.0)
+        }
+        _ => {
+            // moonlight through a rift in the roof
+            s.spot(r.card, bloodshot.Spot3D {
+                center: v(-1.0, 8.4, -11.5), aim: v(-1.4, 0.4, -7.0), radiance: v(260.0, 420.0, 520.0), width: 0.5, height: 0.9
+                inner_deg: 13.0, outer_deg: 24.0, scatter: 1.6
+            })
+            // the painter's light: high, from the viewer's right, so the pillar and near ridges read pale
+            s.spot(r.card, bloodshot.Spot3D {
+                center: v(4.6, 6.2, -2.2), aim: v(-1.2, 0.9, -7.6), radiance: v(120.0, 156.0, 170.0), width: 0.8, height: 0.8
+                inner_deg: 16.0, outer_deg: 34.0, scatter: 0.25, camera_visible: false
+            })
+            s.point_light(r.card, bloodshot.PointLight3D { position: v(2.0, 5.5, -20.0), intensity: v(6.0, 34.0, 46.0), softening2: 0.4, radius: 0.5, scatter: 0.7 })
+            s.point_light(r.card, bloodshot.PointLight3D { position: v(-8.0, 2.5, -14.0), intensity: v(3.0, 16.0, 24.0), softening2: 0.4, radius: 0.5, scatter: 0.7 })
+        }
+    }
+    // the passages between the rooms, lit as the game lights them
+    for l in world.way_lights(room) { lamp(r.card, mut s, q(l.at), q(l.tint), l.size, l.air) }
+}
+
+/// Layers are lit separately and added by the game: 0 is the room's own light, 1 the thermal pod held at the chest,
+/// 2 whatever can flare up there: the scepter, the split pipe, a stove that is burning again.
+impl bloodshot.Painter for Studio {
+    fn draw(r: Studio, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v0: ui.View<bloodshot.PreviewMsg>) {
+        v0.stack("room", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let frame = (sample.t_ns + 1_000_000) * 60 / 1_000_000_000
+            let reel = r.setup.reel.to_u64()
+            let t = frame.to_f32() / 24.0
+            let (beat, m) = if reel > 0 { (direct(reel, t), 0u64) } else { let shot = shot_at(frame, r.setup); (Beat { view: shot.view, pod: world.p3(0.0, 0.0, 0.0), focus: 5.0 }, shot.moment) }
+            let w = beat.view
+            let room = room_of(r.setup)
+            let layer = r.setup.layer
+            let eye = q(w.eye)
+            let cam = bloodshot.Camera3D { eye, target: eye.add(q(w.dir)), fov_y_deg: w.fov, focus_distance: beat.focus, lens_radius: beat.lens, roll_deg: beat.roll }.with_up(q(w.up))
+            let outside = room == world.MOUTH || room == world.KITCHEN
+            stage.scene3d.begin(cam, bloodshot.Trace3D {
+                spp: r.setup.spp.to_u32(), bounces: 7u32, sample_key: .Some(frame + 11)
+                environment: v(0.0, 0.0, 0.0), exposure: 1.0, firefly_limit: 6.0, filter_glossy: 0.6
+                hdri: if outside && layer == 0 { bloodshot.Environment3D { image: r.sky, linear_filter: true, strength: 1.0 } } else { bloodshot.Environment3D {} }
+                air: bloodshot.Air3D {
+                    sigma_s: beat.steam + if layer == 1 { 0.004 } else if room == world.KITCHEN { 0.005 } else if room == world.MOUTH { 0.004 } else { 0.013 }
+                    sigma_a: 0.002, g: 0.35, distance: 30.0, steps: 48u32, variation: 0.35, frequency: 0.5
+                }
+            })
+            // the kitchen on the last night, with the door open and the table as it was left
+            let home = room == world.KITCHEN && r.setup.gone > 0
+            // the fire shows between the bars of the stove when it burns: white for the light layer, which the game tints
+            let fire = if room == world.KITCHEN && layer == 2 { v(4.0, 4.0, 4.0) } else if home && layer == 0 { v(9.0, 2.7, 0.55) } else { v(0.0, 0.0, 0.0) }
+            for p in r.pieces {
+                stage.scene3d.instance(p.mesh, bloodshot.Transform3D {}, if p.skin == EMBER && fire.x > 0.0 { bloodshot.Material3D { emission: fire, shadow_group: 1u8 } } else { r.skins[p.skin] })
+            }
+            for p in r.door { stage.scene3d.instance(p.mesh, bloodshot.Transform3D.at(v(-3.02, 0.0, -5.65)).yaw(if home { 0.0 - WIDE_OPEN } else { 0.0 }), r.skins[p.skin]) }
+            if r.fist is .Some(fist) { if frame == 2 { draw_steel(r, fist, mut stage.scene3d) } else { hold_up(r, fist, mut stage.scene3d, frame == 0) } } else if layer == 0 { light(r, mut stage.scene3d, room) }
+            extras(r, mut stage.scene3d, beat, t)
+            if home {
+                if layer == 0 { doorstep(r, mut stage.scene3d, 1.0) }
+                if r.yard is .Some(snow) { stage.scene3d.instance(snow, bloodshot.Transform3D {}, r.skins[SNOW]) }
+                if r.visit is .Some(w) { w.stand(mut stage.scene3d, r.skins, r.card, 3.3, if layer == 0 { 1.0 } else { 0.0 }) }
+            }
+            if layer == 1 { lamp(r.card, mut stage.scene3d, eye.add(v(0.0, -0.42, 0.0)), v(2.2, 2.2, 2.2), 0.05, 0.35) }
+            if r.gear is .Some(gear) {
+                // 0 frozen, 1 thawed, 2 the sword through the wheel, 3 turning, 4 open for good
+                let (lift, turn) = match m { 3 => (0.55f32, 0.75f32), 4 => (1.95f32, 2.1f32), _ => (beat.lift, beat.turn) }
+                stage.scene3d.instance(gear.plate, bloodshot.Transform3D.at(v(world.GATE_X, 0.32 + lift, world.GATE_Z)), r.skins[IRON])
+                let hub = bloodshot.Transform3D.at(q(world.WHEEL)).rotated_about(v(0.0, 0.0, 1.0), turn)
+                stage.scene3d.instance(gear.wheel, hub, r.skins[IRON])
+                if m == 0 && reel == 0 { stage.scene3d.instance(gear.rime, bloodshot.Transform3D.at(q(world.WHEEL).add(v(0.23, 0.12, -0.03))), r.kit.ice) }
+                if m == 2 || m == 3 {
+                    let s = hub.compose(bloodshot.Transform3D.at(v(-0.22, -0.52, 0.055)).rotated_about(v(0.0, 0.0, 1.0), -0.42))
+                    stage.scene3d.instance(r.sword.0, s, r.skins[STEEL])
+                    stage.scene3d.instance(r.sword.1, s, r.skins[BRASS])
+                }
+            }
+            if room == world.KITCHEN {
+                // the pod waits on the table
+                let t = bloodshot.Transform3D.at(v(-0.78, 0.838, -3.80)).rotated_about(v(0.0, 0.0, 1.0), 1.5708).rotated_about(v(0.0, 1.0, 0.0), 0.5)
+                if !home && m == 0 {
+                    stage.scene3d.instance(r.pod.0, t, r.skins[BRASS])
+                    stage.scene3d.instance(r.pod.1, t, bloodshot.Material3D { emission: if layer == 0 { v(5.0, 1.5, 0.75) } else { v(0.0, 0.0, 0.0) }, shadow_group: 1u8 })
+                    if layer == 0 { lamp(r.card, mut stage.scene3d, v(-0.78, 0.90, -3.80), v(0.42, 0.13, 0.065), 0.04, 0.8) }
+                }
+                if layer == 2 { grate(r.card, mut stage.scene3d) }
+            }
+            if room == world.FURNACE && layer == 2 {
+                lamp(r.card, mut stage.scene3d, q(world.CRACK).add(v(0.02, 0.06, 0.30)), v(3.0, 3.0, 3.0), 0.06, 1.0)
+            }
+            if r.cast is .Some(cast) {
+                // he turns to whoever is looking, a little less than all the way
+                let home = wizard_home()
+                let to = std.f32.atan2(eye.x - home.x, eye.z - home.z)
+                let yaw = if eye.z > -1.0 { 0.20f32 } else { to * 0.90 }
+                let pose = if reel > 0 { WizardPose { yaw: if reel == 4 { 0.95 } else if reel == 5 { 0.42 } else { 0.70 }, look: if reel == 5 { q(beat.pod) } else { eye }, bob: beat.bob, tilt: beat.tilt, aim: beat.aim, peer: beat.peer, glow: beat.glow, melt: beat.melt } } else { performance(m, yaw, eye) }
+                let stone = cast.wizard(mut stage.scene3d, pose, r.setup.gone == 0)
+                if layer == 0 { lamp(r.card, mut stage.scene3d, stone, v(5.0, 0.7, 4.6).mul(pose.glow), 0.10, 1.0) }
+                if layer == 2 { lamp(r.card, mut stage.scene3d, stone, v(26.0, 26.0, 26.0), 0.12, 1.0) }
+                for i in 0..FALLEN.len() {
+                    let f = FALLEN[i]
+                    stage.scene3d.instance(cast.dwarfs[f.pose], lay(f), cast.garb)
+                }
+            }
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade { bloom_threshold: 1.2, bloom_intensity: 0.05, bloom_radius_px: 22.0 })
+        }
+    }
+}
+
+priv fn hold_up(r: Studio, fist: Fist, mut s: bloodshot.Scene3D, lit: bool) {
+    let t = bloodshot.Transform3D.at(v(0.145, -0.128, -0.470)).rotated_about(v(0.0, 0.0, 1.0), 0.20).rotated_about(v(1.0, 0.0, 0.0), 0.34).rotated_about(v(0.0, 1.0, 0.0), 0.16)
+    for i in 0..3u64 { s.instance(fist.parts[i], t, fist_skin(i)) }
+    s.instance(r.pod.0, t, r.skins[BRASS])
+    s.instance(r.pod.1, t, if lit { bloodshot.Material3D { emission: v(7.0, 2.5, 1.25), shadow_group: 1u8 } } else { bloodshot.Material3D { albedo: v(0.05, 0.055, 0.06), roughness: 0.12, clearcoat: 1.0, coat_roughness: 0.03 } })
+    if lit { lamp(r.card, mut s, t.point(v(-0.012, 0.0, 0.056)), v(0.030, 0.0125, 0.0062), 0.012, 0.0); lamp(r.card, mut s, t.point(v(0.0, 0.0, 0.0)), v(0.085, 0.036, 0.018), 0.030, 0.0) }
+    // cold from above and behind, a little of everything from the front
+    s.push_area_light(r.card, bloodshot.AreaLight { position: v(-0.9, 1.1, -1.1), target: v(0.15, -0.15, -0.45), up: v(0.0, 1.0, 0.0), width: 0.7, height: 0.7, flux: v(12.0, 19.0, 24.0), one_sided: true, cast_shadow: true })
+    s.push_area_light(r.card, bloodshot.AreaLight { position: v(0.5, 0.9, 0.7), target: v(0.15, -0.15, -0.45), up: v(0.0, 1.0, 0.0), width: 1.2, height: 1.2, flux: v(6.0, 6.8, 7.4), one_sided: true, cast_shadow: true })
+}
+
+/// The left hand, and the sword he forged himself.
+priv fn draw_steel(r: Studio, fist: Fist, mut s: bloodshot.Scene3D) {
+    let t = bloodshot.Transform3D.at(v(-0.200, -0.150, -0.500)).rotated_about(v(0.0, 0.0, 1.0), -0.16).rotated_about(v(1.0, 0.0, 0.0), -0.38).rotated_about(v(0.0, 1.0, 0.0), 0.50)
+    for i in 0..3u64 { s.instance(fist.parts[i + 3], t, fist_skin(i)) }
+    let held = bloodshot.Transform3D.at(t.point(v(0.0, -0.030, 0.0))).rotated_about(v(0.0, 0.0, 1.0), -0.16).rotated_about(v(1.0, 0.0, 0.0), -0.38).rotated_about(v(0.0, 1.0, 0.0), 0.50)
+    s.instance(r.sword.0, held, r.skins[STEEL])
+    s.instance(r.sword.1, held, r.skins[BRASS])
+    s.push_area_light(r.card, bloodshot.AreaLight { position: v(-0.9, 1.1, -1.3), target: v(-0.15, 0.10, -0.60), up: v(0.0, 1.0, 0.0), width: 0.7, height: 0.7, flux: v(12.0, 19.0, 24.0), one_sided: true, cast_shadow: true })
+    s.push_area_light(r.card, bloodshot.AreaLight { position: v(0.5, 0.9, 0.7), target: v(-0.15, 0.0, -0.55), up: v(0.0, 1.0, 0.0), width: 1.2, height: 1.2, flux: v(6.0, 6.8, 7.4), one_sided: true, cast_shadow: true })
+    // a mirror has to have something to show: a pale cave behind him
+    s.push_area_light(r.card, bloodshot.AreaLight { position: v(-0.4, 1.5, 2.2), target: v(-0.15, 0.2, -0.60), up: v(0.0, 1.0, 0.0), width: 4.5, height: 3.2, flux: v(9.0, 14.0, 18.0), one_sided: true, cast_shadow: true })
+    s.push_area_light(r.card, bloodshot.AreaLight { position: v(-0.2, 3.4, -0.9), target: v(-0.2, 0.0, -0.7), up: v(0.0, 0.0, -1.0), width: 6.0, height: 5.0, flux: v(26.0, 46.0, 60.0), one_sided: true, cast_shadow: true })
+}
+
+/// The light of a fire that shines out through the bars of the stove: over the floor and up the walls, but not on the iron itself.
+priv fn grate(card: bloodshot.MeshId, mut s: bloodshot.Scene3D) {
+    let tint = v(3.4, 3.4, 3.4)
+    s.push_area_light(card, bloodshot.AreaLight { position: v(1.54, 0.55, -4.545), target: v(1.50, 0.62, -2.0), up: v(0.0, 1.0, 0.0), width: 0.30, height: 0.18, flux: tint.mul(3.1), one_sided: true, cast_shadow: true })
+    lamp(card, mut s, v(1.54, 1.55, -3.70), tint.mul(0.16), 0.40, 0.0)
+}
+
+/// What only the films have: a pod in the air, warm light let loose, water in the channel.
+priv fn extras(r: Studio, mut s: bloodshot.Scene3D, b: Beat, t: f32) {
+    if b.shown {
+        let spin = bloodshot.Transform3D.at(q(b.pod)).rotated_about(v(0.2, 0.1, 1.0).unit(), b.spin).rotated_about(v(1.0, 0.0, 0.0), b.spin * 0.31)
+        s.instance(r.pod.0, spin, r.skins[BRASS])
+        s.instance(r.pod.1, spin, bloodshot.Material3D { emission: v(9.0, 3.0, 1.4).mul(0.5 + 0.5 * b.heat), shadow_group: 1u8 })
+        lamp(r.card, mut s, q(b.pod), v(1.5, 0.62, 0.30).mul(b.heat), 0.05, 1.0)
+    }
+    if b.burst > 0.0 {
+        lamp(r.card, mut s, q(b.pod), v(3.6, 1.65, 0.80).mul(b.burst), 0.10, 1.0)
+        lamp(r.card, mut s, q(b.pod).add(v(0.5, -0.4, 0.5)), v(1.0, 0.40, 0.18).mul(b.burst), 0.20, 0.6)
+    }
+    if r.stream is .Some(water) {
+        // the same ripples twice, sliding at different speeds, so that they never quite repeat
+        let drift = std.f32.fract(t * 0.55) * 1.2
+        let skin = bloodshot.Material3D { albedo: v(0.02, 0.10, 0.13), roughness: 0.05, base_ior: 1.33, clearcoat: 1.0, coat_roughness: 0.03, coat_ior: 1.33 }
+        s.instance(water, bloodshot.Transform3D.at(v(world.GATE_X, 0.13, -6.4 + drift)), skin)
+        s.instance(water, bloodshot.Transform3D.at(v(world.GATE_X, 0.125 + 0.012 * std.f32.sin(t * 5.0), -6.9 + std.f32.fract(t * 0.36) * 1.2)), skin)
+    }
+}
+
+/// How far the front door swings.
+const WIDE_OPEN: f32 = 1.30
+
+/// The light on whoever is outside: starlight on the snow behind them, and the kitchen's own through the open door.
+priv fn doorstep(r: Studio, mut s: bloodshot.Scene3D, open: f32) {
+    lamp(r.card, mut s, v(-0.9, 3.6, -9.6), v(4.0, 10.0, 12.5), 0.4, 0.6)
+    lamp(r.card, mut s, v(-2.25, 1.95, -5.98), v(0.50, 0.30, 0.17).mul(open), 0.14, 0.0)
+}
+
+/// Snow outside the front door, trodden in the middle.
+priv fn yard(mut g: bloodshot.Geometry3D) -> bloodshot.MeshId {
+    let m = bloodshot.Mesh3D {}
+    let n = bloodshot.Noise { seed: 12u32 }
+    let cols: u64 = 260
+    let rows: u64 = 260
+    for r in 0..rows + 1 { for c in 0..cols + 1 {
+        let x = -9.0 + c.to_f32() / cols.to_f32() * 14.0
+        let z = -18.0 + r.to_f32() / rows.to_f32() * 12.28
+        let path = world.smooth(0.9, 0.35, std.f32.abs(x + 2.57 + 0.25 * std.f32.sin(z * 0.9)))
+        let step = std.f32.exp(0.0 - (std.f32.fract(z * 1.5) - 0.5) * (std.f32.fract(z * 1.5) - 0.5) * 30.0)
+        let y = 0.0 - 0.12 + (1.0 - path) * 0.26 + 0.10 * n.fbm2(x * 0.7, z * 0.7, 4u32) - path * step * 0.05 + 0.5 * world.smooth(-9.0, -18.0, z)
+        m.vertex(v(x, y, z), v(0.0, 1.0, 0.0), x, z)
+    } }
+    for r in 0..rows { for c in 0..cols {
+        let a = r * (cols + 1) + c
+        let b = a + cols + 1
+        m.triangle(a, b, a + 1)
+        m.triangle(a + 1, b, b + 1)
+    } }
+    bloodshot.mesh_recompute_normals(mut m)
+    g.add(m)
+}
+
+/// Water running toward the viewer: ripples that repeat every 1.2 m along the channel.
+priv fn stream(mut g: bloodshot.Geometry3D) -> bloodshot.MeshId {
+    let m = bloodshot.Mesh3D {}
+    let cols: u64 = 110
+    let rows: u64 = 560
+    let k = std.f32.TAU / 1.2
+    for r in 0..rows + 1 {
+        let z = -7.0 + r.to_f32() / rows.to_f32() * 13.0
+        for c in 0..cols + 1 {
+            let x = -1.17 + c.to_f32() / cols.to_f32() * 2.34
+            let h = 0.030 * std.f32.sin(z * k + std.f32.sin(x * 4.1) * 1.3) + 0.018 * std.f32.sin(z * k * 2.0 - x * 7.0) + 0.010 * std.f32.sin(z * k * 5.0 + x * 13.0 + std.f32.sin(z * k) * 1.6) + 0.006 * std.f32.sin(z * k * 9.0 - x * 23.0)
+            m.vertex(v(x, h, z), v(0.0, 1.0, 0.0), 0.0, 0.0)
+        }
+    }
+    for r in 0..rows { for c in 0..cols {
+        let a = r * (cols + 1) + c
+        let b = a + cols + 1
+        m.triangle(a, b, a + 1)
+        m.triangle(a + 1, b, b + 1)
+    } }
+    bloodshot.mesh_recompute_normals(mut m)
+    g.add(m)
+}
+
+priv fn controls(mut p: bloodshot.FilmParams) -> Setup fails { bloodshot.Error } {
+    let reel = p.integer(bloodshot.IntParam { name: "reel", initial: 0, min: 0, max: 8, help: "Which take of the films, at 24 frames a second" })?
+    Setup {
+        reel
+        room: p.integer(bloodshot.IntParam { name: "room", initial: 0, min: 0, max: 9, help: "Which room" })?
+        layer: p.integer(bloodshot.IntParam { name: "layer", initial: 0, min: 0, max: 4, help: "Which light layer" })?
+        act: p.integer(bloodshot.IntParam { name: "act", initial: -1, min: -1, max: 1, help: "Perform instead of surveying" })?
+        gone: p.integer(bloodshot.IntParam { name: "gone", initial: 0, min: 0, max: 1, help: "Leave the wizard out, though not his light; in the kitchen, the night Nell comes home" })?
+        spp: p.integer(bloodshot.IntParam { name: "spp", initial: 48, min: 1, max: 1024, help: "Samples" })?
+        fov: p.float(bloodshot.FloatParam { name: "fov", domain: .Look, initial: 92.0, min: 20.0, max: 120.0, help: "Face field of view" })?.to_f32()
+        fine: p.float(bloodshot.FloatParam { name: "fine", domain: .Look, initial: 1.0, min: 0.2, max: 2.0, help: "Figure detail" })?.to_f32()
+        carve: p.float(bloodshot.FloatParam { name: "carve", domain: .Look, initial: 1.0, min: 0.2, max: 1.2, help: "Room detail" })?.to_f32()
+    }
+}
+
+priv fn carve(fine: f32) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let field = CavernIce { seed: 17u32 }
+    let grid = bloodshot.SdfGrid {
+        min: bloodshot.v3(-13.0, -5.2, -23.2), max: bloodshot.v3(19.1, 9.6, 6.6), nx: (1070.0 * fine).to_u32(), ny: (496.0 * fine).to_u32(), nz: (992.0 * fine).to_u32(), lipschitz: STEEP
+    }
+    let res = bloodshot.sdf_mesh_field_par(field, grid, 0u32)?
+    move res.mesh
+}
+
+priv fn build(s: Setup) -> bloodshot.Scene<Studio> needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let kit = make_kit(mut g)?
+    let room = room_of(s)
+    let pieces: Vec<Piece> = if room == HAND { [] } else if room == world.CAVERN { [Piece { mesh: g.add(move carve(s.carve)?), skin: ICE }] } else { furnish(mut g, room, s.carve)? }
+    let cast: Option<Cast> = if room == world.CAVERN { .Some(make_cast(mut g, s.fine)?) } else { .None }
+    let gear_: Option<Gear> = if room == world.GATE { .Some(gear(mut g, s.fine)?) } else { .None }
+    let skins: Vec<bloodshot.Material3D> = []
+    for i in 0..SKINS { skins.push(skin_of(kit, i, if s.layer == 1 || room == world.KITCHEN { 0.0 } else { 1.0 })) }
+    let sky = if room == world.MOUTH || room == world.KITCHEN { night(mut g, Night { from_home: room == world.KITCHEN, lit: 0.30 })? } else { bloodshot.Map3D {} }
+    let studio = Studio {
+        setup: s, kit: move kit, cast: move cast, gear: move gear_, pieces: move pieces, skins: move skins
+        pod: pod_mesh(mut g), sword: sword_mesh(mut g), card: g.add(bloodshot.Mesh3D.panel()), sky, door: [], stream: .None, yard: .None, fist: .None, visit: .None
+    }
+    let shutters = open_shop()
+    if room == world.KITCHEN { front_door(mut shutters) }
+    studio.door = shutters.close(mut g)
+    if room == HAND { studio.fist = .Some(make_fist(mut g)?) }
+    if room == world.KITCHEN && s.gone > 0 { studio.yard = .Some(yard(mut g)); studio.visit = .Some(make_visit(mut g, s.fine)?) }
+    if s.reel == 8 { studio.stream = .Some(stream(mut g)) }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("views")
+    seq.seek(bloodshot.ms(120000))
+    bloodshot.Scene<Studio> {
+        title: "Evil", duration_ns: bloodshot.ms(120000), rig: move studio, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { _ => return 2 }
+        try {
+            params.apply_cli_overrides()?
+            let setup = controls(mut params)?
+            let .Some(opts) = params.finish()? else { return 0 }
+            bloodshot.run_scene_cli(build(setup)?, move opts)
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("evil: ${e.detail}")
+                1
+            }
+        }
+    }
+}

@@ -1,0 +1,850 @@
+/// One program behind both views.
+namespace app
+
+/// Pictures of what moves, for one rectangle of a front face. `first` is the moment the first of them shows.
+/// `calm` says that the light of the scepter has been taken out of the picture these belong to.
+pub struct Sheet { x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0, count: u64 = 0, first: u64 = 0, dots: Vec<u32> = [], bare: Vec<u32> = [], shown: i64 = -1, n: u64 = 0, calm: bool = false }
+
+pub struct App {
+    pub game: story.Game
+    pub tty: Tty = Tty {}
+    page: tui.Page
+    back: tui.Page
+    back_key: u64 = 0xffffffff
+    cubes: shift.Cubes = shift.Cubes {}
+    flat: Vec<u32> = []
+    warp: pano.Warp = pano.Warp {}
+    frost: real.Frost = real.Frost {}
+    pub hand: real.Hand = real.Hand {}
+    pub steel: real.Steel = real.Steel {}
+    pub fov: f32 = FOV
+    second: Vec<u32> = []
+    warp2: pano.Warp = pano.Warp {}
+    /// Where the picture on the screen was seen from and which way it looked, and when that last changed.
+    eyed: world.P3 = world.P3 { x: 0.0, y: 0.0, z: 0.0 }
+    aimed: world.P3 = world.P3 { x: 0.0, y: 0.0, z: 0.0 }
+    stirred_at: f32 = -9.0
+    /// Set when a picture was loaded or a moment laid into it, so that what is on the screen no longer stands; and which two
+    /// places that was drawn from.
+    touched: bool = true
+    pair: u64 = 0
+    lens: f32 = 0.0
+    /// Whether the page draws the rooms itself, from wherever he is, and which of them it has ready, a bit for each.
+    pub live: bool = false
+    pub drawn: u32 = 0
+    grounds: Vec<Ground> = []
+    mien: Mien = Mien {}
+    /// How far the sword is up in front of his eyes: 0 at his belt, 1 drawn.
+    blade: f32 = 0.0
+    /// Where the last bolt broke, how far he is ducking, and how much of a step he is in.
+    strike: world.P3 = world.P3 { x: 1.35, y: 2.35, z: -11.6 }
+    duck: f32 = 0.0
+    gait: f32 = 0.0
+    /// How far he has pushed the front door open.
+    ajar: f32 = 0.0
+    /// The room he is on his way into, and how often he has been put down somewhere else.
+    bound: u64 = 99
+    cuts: u64 = 0
+    pub shot: Vec<f32> = []
+    // the realistic room, as it was filmed, for when the page cannot
+    nodes: Vec<pano.Node> = []
+    sheets: Vec<Sheet> = []
+    /// The same for the light of the pod.
+    glows: Vec<Sheet> = []
+    /// The wizard, cut out of what each place saw of him, moment by moment. His outline is in the last byte of every dot.
+    casts: Vec<Sheet> = []
+    /// Which place shows him now, which did before, and since when.
+    seen_by: u64 = 99
+    was_by: u64 = 99
+    seen_at: f32 = -9.0
+    parcel: Parcel = Parcel {}
+    /// The place he is seeing from, the one that is giving way to it, and since when.
+    lead: u64 = 99
+    trail: u64 = 99
+    lead_at: f32 = -9.0
+    at_room: u64 = 99
+    /// 0 is the terminal, 1 is the cavern.
+    pub u: f32 = 0.0
+    pub going: i64 = 0
+    pub wants: bool = false
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    /// Where the cursor is, from the middle of the view, in half heights. Nought when the mouse is looking.
+    px: f32 = 0.0
+    py: f32 = 0.0
+    told: str = ""
+    // where he is, and the paths of this room: see walk.blood
+    pos: world.P3 = world.P3 { x: 0.0, y: 1.6, z: 0.0 }
+    rails: Vec<world.Rail> = []
+    marks: Vec<Place> = []
+    way: Vec<world.P3> = []
+    vx: f32 = 0.0
+    vz: f32 = 0.0
+    pace: f32 = 0.0
+    shove: f32 = 0.0
+    length: f32 = 0.0
+    /// How fast his head is turning, on the level.
+    swing: f32 = 0.0
+    tread: f32 = 0.0
+    /// What to do when he gets where he is going, and what to do once the next room is there.
+    errand: str = ""
+    queued: Vec<str> = []
+    /// Keys held down: steps to the side and ahead, turning the head, and hurrying.
+    push_x: f32 = 0.0
+    push_z: f32 = 0.0
+    spin_x: f32 = 0.0
+    spin_y: f32 = 0.0
+    turn_x: f32 = 0.0
+    turn_y: f32 = 0.0
+    fast: bool = false
+    /// Something he is turning to look at.
+    gaze: Option<world.P3> = .None
+    /// What the last command was about, if it is something in the room.
+    matter: Option<world.P3> = .None
+    /// Where he stood when the real view was last left.
+    left: world.P3 = world.P3 { x: 0.0, y: 0.0, z: 0.0 }
+    spot: u64 = 1
+    asked_at: world.P3 = world.P3 { x: 0.0, y: 0.0, z: 0.0 }
+    // the paper he is reading, how far up he holds it, and the one lying on Nell's crate
+    paper: u64 = 0
+    /// The last one he took up. It is still to be seen while he puts it down.
+    folio: u64 = 0
+    paper_t: f32 = 0.0
+    paper_far: f32 = 0.0
+    paper_up: f32 = 0.0
+    leaf: real.Leaf = real.Leaf {}
+    note: real.Leaf = real.Leaf {}
+    iron: real.Leaf = real.Leaf {}
+    front: real.Leaf = real.Leaf {}
+    // words
+    pub line: str = ""
+    /// What has been typed while he lies dead, the key that woke him included, and when: it may be the start of the next command.
+    woke: str = ""
+    woke_t: f32 = 0.0
+    /// He was in the middle of typing when it happened. That is no reason to miss it.
+    midway: bool = false
+    pub typing: bool = false
+    past: Vec<str> = []
+    past_at: u64 = 0
+    said: Vec<str> = []
+    shown: f32 = 0.0
+    /// When the last of it is out.
+    said_by: f32 = 0.0
+    later: Vec<story.Event> = []
+    pub outbox: str = ""
+    focus: str = ""
+    pack: str = ""
+    // moments
+    act: str = ""
+    act_t: f32 = 0.0
+    died: f32 = -1.0
+    bolt: f32 = -1.0
+    /// How bright the bolt is at each pixel while it is in the air.
+    heat: Vec<u8> = []
+    crack: f32 = -1.0
+    /// The pod, on its way from his hand to the wizard: how long it has been in the air, and where it left from.
+    toss: f32 = -1.0
+    tossed: world.P3 = world.P3 { x: 0.0, y: 1.4, z: 0.0 }
+    /// Whether this is only a camera, looking for the opening of the first film.
+    scouting: bool = false
+    dip: f32 = 1.0
+    /// The dots of this terminal are too coarse to write with.
+    pub coarse: bool = false
+    /// Whether the page keeps the last picture up until the next room is there, so that nothing need go dark in between.
+    pub gentle: bool = false
+    shake: f32 = 0.0
+    /// He is starting again: nobody walks from the one place to the other.
+    afresh: bool = false
+    repaint: f32 = 0.0
+    time: f32 = 0.0
+    tick: u64 = 0
+    pub title: bool = true
+    pub film: str = ""
+    pub film_t: f32 = 0.0
+    /// How long ago it was asked for. It may still be on its way.
+    pub film_on: f32 = 0.0
+    /// How long ago the camera left the end of a film for his eyes, or less than nothing, and what it saw last.
+    homing: f32 = -1.0
+    last_view: View = View { eye: world.P3 { x: 0.0, y: 1.5, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov: 0.8, focus: 3.0, lens: 0.0 }
+    /// Words on a dark screen between two places, and how long they have been there.
+    pub card: str = ""
+    pub card_t: f32 = 0.0
+    /// How long nothing is to happen yet.
+    pub pause: f32 = 0.0
+    /// When this room was first asked for.
+    room_at: f32 = 0.0
+    card_long: f32 = 0.0
+    /// Seconds since he began to leave a room, or less than nothing.
+    leaving: f32 = -1.0
+    // what the page has been told
+    goal: str = ""
+    caption: str = ""
+    asks: str = ""
+    tune: str = ""
+    /// The last film has been: whoever was coming home is home.
+    told_how: bool = false
+    /// Score, gold and food as the status bar shows them. A film does not give away what it is worth.
+    pub tally: Vec<u64> = [0, 610, 150]
+    /// Which drawing of the film is up in the terminal; none is 0.
+    pub drawing: u64 = 0
+    // where the picture's dots fall on the world canvas
+    ox: f32 = 0.0
+    oy: f32 = 0.0
+    dw: f32 = 3.0
+    dh: f32 = 3.6
+    pub blink: f32 = 0.0
+    walked: f32 = 0.0
+    /// How much the player has steered since his head began to turn by itself.
+    nudge: f32 = 0.0
+    /// Beeps are also seen: how long since the last run of knocks, and how many there are in it.
+    beat: f32 = 9.0
+    beats: u64 = 0
+    /// How often he has walked out of one room straight into the next, and how far apart the noughts of the last two were.
+    moved: u64 = 0
+    moved_by: world.P3 = world.P3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The room at the other end of the passage he has been told to go through, and what there is to say when he gets there.
+    march: u64 = 99
+    arriving: Vec<story.Event> = []
+    /// How long the last page has been open, or less than nothing.
+    pub fin: f32 = -1.0
+    /// What he has just gained or paid and what for, one after another, and how long the first of them has been up.
+    gains: Vec<str> = []
+    gain_t: f32 = -1.0
+}
+
+pub fn open() -> App {
+    let a = App { game: story.Game { room: world.CAVERN, stand: story.DOOR }, page: tui.Page.new(), back: tui.Page.new() }
+    a.go_room(world.CAVERN)
+    a
+}
+
+pub fn App.tell(mut a: App, s: str) { a.outbox.push(s); a.outbox.push("\n") }
+
+/// Whether something is on that has to finish before the story goes on.
+pub fn App.held(a: App) -> bool { a.film != "" || a.card != "" || a.leaving >= 0.0 || a.toss >= 0.0 || a.pause > 0.0 }
+/// Whether his feet are his own.
+fn App.busy(a: App) -> bool { a.held() || a.title || a.game.dead || a.game.over }
+
+/// Whether they are all home, and the front door open.
+fn App.home(a: App) -> bool { a.game.over && a.game.open && a.at_room == world.KITCHEN && a.film == "" }
+
+/// Every place in a room, nearest first: the order its pictures are wanted in. `late` asks for the open door as well.
+fn order(room: u64, stand: u64, late: bool) -> str {
+    let from = world.STANDS[stand].at
+    let left: Vec<u64> = []
+    let far: Vec<f32> = []
+    for r in world.rails(room) { for q in [(r.pa, r.a), (r.pb, r.b)] {
+        let known = false
+        for p in left { if p == q.0 { known = true } }
+        if !known { left.push(q.0); far.push(level(from, q.1)) }
+    } }
+    let s = ""
+    for _ in 0..left.len() {
+        let best: u64 = 0
+        for i in 0..left.len() { if far[i] < far[best] { best = i } }
+        if s != "" { s.push(",") }
+        s.push("${left[best]}")
+        far[best] = 1000.0
+    }
+    if late && room == world.KITCHEN { s.push(",${world.post_of(world.OPEN_HOUSE)}") }
+    s
+}
+
+/// Which piece of music belongs to this moment. Nell's tune is heard whole only when it is all over: before that it is in pieces.
+fn App.mood(a: App) -> str {
+    if a.game.hushed { return "" }
+    if a.title { return "wizard" }
+    // written to the film, so not before there is something to see. The other films have enough to say for themselves
+    if a.film == "knocks" { return if a.film_t > 0.15 { "opening" } else { a.tune.clone() } }
+    if a.film != "" || a.game.dead { return "" }
+    // words between two places: whatever was playing plays on
+    if a.card != "" { return a.tune.clone() }
+    if a.game.over && a.told_how { return if a.game.open { "bright" } else { "dark" } }
+    // he is gone, and it is quiet for the first time in nine days
+    if a.game.won { return "" }
+    match a.at_room { world.KITCHEN => "home", world.MOUTH => "snow", world.CAVERN => "wizard", _ => "deep" }
+}
+
+/// None of the pictures of the room he was in are of any more use.
+fn App.turn_to(mut a: App, room: u64) {
+    a.at_room = room
+    a.nodes.clear()
+    a.sheets.clear()
+    a.glows.clear()
+    a.casts.clear()
+    a.room_at = a.time
+    a.seen_by = 99
+    a.lead = 99
+}
+/// What his eye was resting on is no longer to be offered.
+fn App.unfocus(mut a: App) { if a.focus != "" { a.focus = ""; a.tell("focus ") } }
+
+fn App.go_room(mut a: App, room: u64) {
+    // the frost takes a moment to work out, so not while he is freezing
+    if room == world.CAVERN && !a.title { a.frost.grow() }
+    if a.at_room != room {
+        a.turn_to(room)
+        a.tell("need $room ${order(room, a.game.stand, a.game.won && a.game.open)}${if a.title { " title" } else { "" }}")
+    }
+    a.march = 99
+    a.arriving.clear()
+    a.survey()
+    a.put(a.game.stand)
+    a.cuts += 1
+    a.ajar = 0.0
+    a.act = ""
+    a.blade = 0.0
+    a.died = -1.0
+    a.bolt = -1.0
+    a.crack = -1.0
+    a.dip = if a.gentle && a.u >= 1.0 && a.card == "" && a.film == "" && !a.title { 1.0 } else { 0.0 }
+    a.repaint = 0.0
+    a.unfocus()
+    a.gaze = .None
+    a.matter = .None
+    a.left = a.pos
+    a.paper = 0
+    a.paper_up = 0.0
+    a.face_to(outlook(a.spot))
+    // he comes in walking
+    if a.loose() && a.u >= 1.0 && !a.title { a.vx = std.f32.sin(a.yaw) * 2.0; a.vz = 0.0 - std.f32.cos(a.yaw) * 2.0 }
+    // the film that may be wanted here is fetched before it is
+    if room == world.CAVERN && !a.game.won && !a.title { a.tell("reel throw") }
+    if room == world.KITCHEN && a.game.won && !a.game.open { a.tell("reel kettle") }
+}
+
+fn App.hear(mut a: App, e: story.Event) {
+    match e.kind {
+        .Pause => a.pause = e.n.to_f32() / 1000.0
+        .Say => {
+            a.said.push(e.text.clone())
+            a.tell("say ${e.text}")
+        }
+        .Sound => {
+            // his own feet are heard one at a time
+            if e.text == "steps" && a.way.len() > 0 { return }
+            a.tell("sound ${e.text}")
+            if e.text == "clang" && a.act == "strike" { a.shake = 0.62 }
+            let n: u64 = match e.text { "knock3" | "answer" | "answer2" | "door3" => 3, "many" => 6, "point" => 1, "pulse1" | "pulse2" | "pulse3" => 1, "rapid" => 5, _ => 0 }
+            if n > 0 { a.beat = 0.0; a.beats = n }
+        }
+        .Walk => {
+            a.route(e.n)
+            // the story has him there already. he is not there yet, and what is on the screen should not say so for an instant
+            if a.at_room == world.CAVERN && a.way.len() > 0 { a.settle() }
+            a.gaze = if e.n == story.DOOR { .Some(world.STANDS[story.DOOR].at) } else if a.at_room == world.CAVERN { .Some(WIZARD) } else if a.matter is .Some(p) { .Some(p) } else { .Some(world.STANDS[e.n].front) }
+            if a.at_room == world.CAVERN { a.matter = a.gaze }
+            a.nudge = 0.0
+        }
+        // through the dark, unless it is dark already or this is the terminal, which simply draws the next page
+        .Room => if e.n < 100 && a.u >= 1.0 && (a.dip > 0.05 || a.live) && !a.title && !a.afresh {
+            // he is out of the door already
+            a.leaving = if a.at_room == world.KITCHEN && a.ajar > 0.9 { 1.0 } else { 0.0 }
+            a.bound = e.n
+            if e.n != a.at_room { a.tell("soon ${e.n} ${order(e.n, a.game.stand, a.game.won && a.game.open)}") }
+            a.later.push(story.Event { kind: .Room, n: e.n + 100 })
+        } else { a.go_room(e.n % 100) }
+        .Film => {
+            // he steps back from the door to let them in
+            if e.text == "door" { a.put(world.WELCOME); a.face_to(world.p3(-2.66, 1.16, -6.3)); a.gaze = .None; a.matter = .None; a.left = a.pos }
+            // and what is on the screen stays until there is something to see
+            a.repaint = 1.0
+            a.cover()
+            a.film = e.text.clone(); a.film_t = 0.0; a.film_on = 0.0; a.drawing = 0; a.caption = ""; a.settle_view(); a.tell("film ${e.text}") }
+        // out of his own front door first
+        .Card => if e.n == 0 && a.at_room == world.KITCHEN && a.game.room == world.MOUTH && a.loose() && a.u >= 1.0 && !a.afresh {
+            a.leaving = 0.0
+            a.bound = world.KITCHEN
+            a.gaze = .None
+            a.tell("soon ${world.MOUTH} ${order(world.MOUTH, a.game.stand, false)}")
+            a.later.push(story.Event { kind: .Card, text: e.text.clone(), n: 1 })
+        } else {
+            a.cover()
+            a.card = e.text.clone()
+            a.card_t = 0.0
+            a.card_long = std.f32.max(1.6 + 0.066 * e.text.len().to_f32(), 3.4)
+            a.settle_view()
+            a.said.push(e.text.clone())
+            a.tell("card ${e.text}")
+        }
+        .Shift => a.toggle()
+        // the bolt does it, or the sword he would not let go of
+        .Die => { let own = a.act == "strike"; let fell = a.game.by_fall; if fell { a.cuts += 1; a.act = "" }; a.march = 99; a.died = 0.0; a.bolt = if own || fell { -1.0 } else { 0.0 }; a.shake = if fell { 0.0 } else if own { 0.35 } else { 1.0 }; a.way.clear(); a.errand = ""; a.queued.clear(); a.vx = 0.0; a.vz = 0.0; a.tell("dead") }
+        .Thaw => a.tell("alive")
+        .Act => {
+            if e.text == "letter" || e.text == "plan" { a.paper = if e.text == "plan" { world.PLAN } else { world.LETTER }; a.paper_t = 0.0; a.paper_far = 0.0; a.folio = a.paper; return }
+            a.act = e.text.clone()
+            a.act_t = 0.0
+            if e.text == "gate" { a.shake = 1.0 }
+            if e.text == "strike" { a.gaze = .Some(world.p3(WIZARD.x, WIZARD.y - 0.30, WIZARD.z)); a.matter = a.gaze; a.vx = 0.0; a.vz = 0.0; a.unfocus() }
+            if e.text == "throw" { a.unfocus() }
+            if e.text == "throw" && a.loose() && a.u >= 1.0 { a.toss = 0.0; let q = a.pos; a.tossed = q.add(world.p3(std.f32.sin(a.yaw) * 0.5 + std.f32.cos(a.yaw) * 0.28, -0.12, 0.0 - std.f32.cos(a.yaw) * 0.5 + std.f32.sin(a.yaw) * 0.28)) }
+            if e.text == "shatter" { a.bolt = 0.0; a.crack = 0.0; a.shake = 0.6; if a.loose() { a.strike = if a.game.stand == story.DOOR { ARCH } else { a.struck(a.stone_now()) } } }
+        }
+        .Ask => a.asked_at = a.pos
+        .Note => a.gains.push(e.text.clone())
+    }
+}
+
+/// Shows what was gained or paid, and for what. A film or a page of story covers it, so it waits for those.
+fn App.herald(mut a: App, dt: f32) {
+    if a.gains.len() == 0 { return }
+    if a.gain_t < 0.0 { a.gain_t = 0.0; a.tell("note ${a.gains[0]}"); return }
+    a.gain_t += dt
+    if a.gain_t < (if a.gains.len() > 1 { 1.5f32 } else { 3.8f32 }) { return }
+    let _ = a.gains.remove(0) catch { _ => "" }
+    a.gain_t = -1.0
+    if a.gains.len() == 0 { a.tell("note") }
+}
+/// Something is about to cover it. What has been up long enough to be read is not shown again.
+fn App.cover(mut a: App) {
+    if a.gain_t < 0.0 { return }
+    if a.gain_t > 1.3 { let _ = a.gains.remove(0) catch { _ => "" } }
+    a.gain_t = -1.0
+    a.tell("note")
+}
+/// The one that is up: how much, and what for.
+fn App.gain(a: App) -> Option<(str, str)> {
+    if a.gain_t < 0.0 || a.gains.len() == 0 || a.film != "" || a.card != "" || a.title || a.fin >= 0.0 { return .None }
+    let s = a.gains[0].clone()
+    let at = s.find("|") ?? s.len()
+    let much = s[..at].clone()
+    let why = if at < s.len() { s[at + 1..].clone() } else { "" }
+    .Some((much, why))
+}
+
+/// A film or a card does not wait for the change between the two views to finish.
+fn App.settle_view(mut a: App) { if a.going != 0 { a.going = 0; a.u = if a.wants { 1.0 } else { 0.0 }; a.tell("landed ${if a.wants { 1u64 } else { 0u64 }}") } }
+
+/// Whether the ending has been told, and given a moment to sink in.
+fn App.told_all(a: App) -> bool { a.game.over && a.fin < 0.0 && a.film == "" && a.pause <= 0.0 && a.shown > std.f32.max(330.0, if a.u < 0.5 { a.said_by + 110.0 } else { 0.0 }) }
+
+/// Turns to the last page. Nothing leads on from it but what is written there.
+fn App.last_page(mut a: App) {
+    let e = a.game.ending()
+    a.fin = 0.0
+    a.said.clear()
+    a.shown = 0.0
+    a.line = ""
+    a.typing = false
+    a.tell("hush")
+    a.gains.clear()
+    a.gain_t = -1.0
+    a.tell("note")
+    a.tell("end ${if e.good { 1u64 } else { 0u64 }}|${e.line}|${e.tally}|${e.found}|${e.missed}|${e.again}")
+}
+/// What may be done on the last page: one way on, and where it went wrong another.
+fn App.last_word(mut a: App, code: u32) {
+    if a.fin < 0.6 { return }
+    let good = a.game.ending().good
+    if !good && (code == ENTER || code == 32) { a.fin = -1.0; a.tell("end"); a.run("again") } else if good && (code == ENTER || code == 32) || !good && (code == ESC || code == 84 || code == 116) { a.to_title() }
+}
+/// Back to how it all began: a terminal, and a title.
+fn App.to_title(mut a: App) {
+    a.fin = -1.0
+    a.tell("end")
+    a.wants = false
+    a.u = 0.0
+    a.going = 0
+    a.tell("view 0")
+    a.tell("landed 0")
+    a.game = story.Game { room: world.CAVERN, stand: story.DOOR, hushed: a.game.hushed }
+    a.title = true
+    a.gains.clear()
+    a.gain_t = -1.0
+    a.said.clear()
+    a.later.clear()
+    a.queued.clear()
+    a.past.clear()
+    a.past_at = 0
+    a.mien = Mien {}
+    a.go_room(world.CAVERN)
+    a.tell("reel knocks")
+    a.show_pack()
+}
+
+/// Hands on what the game just did. A film, a card or a door holds back everything after it until it is over.
+fn App.take(mut a: App, move all: Vec<story.Event>) {
+    let fresh = true
+    for e in move all {
+        if a.held() { a.later.push(e); continue }
+        // what the sword did is told in one piece, though it takes him a moment to find out
+        if fresh && e.kind == story.Kind.Say && a.act == "strike" && a.act_t > 0.2 { fresh = false; let n: f32 = 0.0; for s in a.said { n += s.len().to_f32() } ; a.shown = std.f32.min(a.shown, n) }
+        if fresh && (e.kind == story.Kind.Say || e.kind == story.Kind.Film || e.kind == story.Kind.Card) { a.said.clear(); a.shown = 0.0; a.tell("hush"); fresh = false }
+        a.hear(e)
+    }
+    a.show_pack()
+}
+pub fn App.drain(mut a: App) {
+    a.take(std.mem.take(mut a.game.out))
+}
+/// Goes on with what was held back.
+fn App.resume(mut a: App) {
+    a.take(std.mem.take(mut a.later))
+    a.next()
+}
+
+pub fn App.film_at(mut a: App, t: f32) {
+    if a.film == "" { return }
+    // the page's clock goes in steps, and the camera must not
+    let off = t - a.film_t
+    a.film_t = if std.f32.abs(off) > 0.12 { t } else { a.film_t + off * 0.1 }
+}
+
+/// The film has ended. If it could not be shown at all, what it says is told in words instead.
+pub fn App.film_over(mut a: App, seen: bool) {
+    if a.film == "" { return }
+    let words = if seen { [] } else { story.captions(a.film) }
+    if a.staged() > 1.0 && a.film != "fall" { if a.lens() is .Some(v) { a.last_view = v; a.homing = 0.0 } }
+    if a.film == "kettle" || a.film == "door" { a.told_how = true }
+    // the next one can be fetched now
+    if a.film == "throw" { a.tell("reel ${if a.game.open { "water" } else { "kettle" }}") }
+    if a.film == "water" { a.tell("reel door") }
+    // where he floated there is only air now: look at what is left of him
+    if a.film == "throw" { a.gaze = .Some(world.p3(WIZARD.x, 1.7, WIZARD.z)); a.matter = .Some(WIZARD) }
+    // and here the kettle goes on boiling
+    if a.film == "kettle" { a.gaze = .Some(world.p3(1.35, 1.22, -4.86)); a.matter = a.gaze }
+    // he has gone to the door himself: close enough to see all of her, over the last words
+    if a.film == "door" && a.loose() && a.staged() > 1.0 {
+        a.way.clear()
+        a.pos = a.grounds[world.KITCHEN].keep(world.p3(-1.72, 1.6, -2.75))
+        a.face_to(world.p3(-2.62, 0.45, -6.3))
+        a.gaze = .None
+    }
+    a.film = ""
+    a.drawing = 0
+    a.dip = 0.0
+    if a.caption != "" { a.caption = ""; a.tell("cap") }
+    if words.len() > 0 {
+        let rest = std.mem.take(mut a.later)
+        for c in words { a.later.push(story.Event { kind: .Card, text: c.text.clone() }) }
+        for e in move rest { a.later.push(e) }
+    }
+    a.resume()
+}
+
+fn App.card_over(mut a: App) {
+    if a.card == "" { return }
+    a.card = ""
+    a.dip = 0.0
+    a.tell("card")
+    a.resume()
+}
+
+/// Lets go of the paper.
+fn App.put_away(mut a: App) { a.paper = 0 }
+
+fn yes(b: bool) -> str { if b { "1" } else { "0" } }
+
+/// How things stand, first in numbers and then in the words that are shown: where he is, his points, and what he carries.
+fn App.show_pack(mut a: App) {
+    // not before he can see where he is
+    if a.arriving.len() > 0 { return }
+    let g = a.game
+    let list: Vec<str> = ["pack ${yes(!a.title)} ${if !g.pod { "0" } else if g.warm { "2" } else { "1" }} ${yes(!g.wedged)} ${yes(g.plan)} ${g.score} ${g.gold} ${g.food} ${yes(g.won)} ${yes(g.over)}"]
+    if a.title { list.push(""); list.push("") } else {
+        list.push(world.NAMES[g.room].clone())
+        list.push("${g.score} of ${story.TOTAL} points")
+        if g.pod { list.push(if g.warm { "thermal pod, warm" } else { "thermal pod, dark" }) }
+        if !g.wedged { list.push("sword") }
+        if g.plan { list.push("drainage plan") }
+        list.push("${g.gold} gold, ${story.meals(g.food)}")
+    }
+    let all = std.text.join(list, "|")
+    if all != a.pack { a.tell(all); a.pack = all }
+    // nothing is given away while it is still happening
+    let goal = if a.title || a.toss >= 0.0 || a.film != "" { "" } else { a.game.goal() }
+    if goal != a.goal { a.tell("goal $goal"); a.goal = goal }
+    let asks = match a.game.asked { .Pay => "yes|no", .Attack => "the sword|the pod", .Throw | .Warm => "the pod|check pack", _ => "" }
+    if asks != a.asks { a.tell("asks $asks"); a.asks = asks }
+}
+
+pub fn App.toggle(mut a: App) {
+    a.wants = !a.wants
+    a.typing = false
+    a.arrive()
+    if a.wants && a.u <= 0.0 { a.face() } else { a.gaze = .None; if !a.wants { a.matter = .None; a.left = a.pos } }
+    a.tell("view ${if a.wants { 1u64 } else { 0u64 }}")
+    if a.held() {
+        a.u = if a.wants { 1.0 } else { 0.0 }
+        a.going = 0
+        a.tell("landed ${if a.wants { 1u64 } else { 0u64 }}")
+        if a.leaving >= 0.0 { a.leaving = 9.0 }
+        return
+    }
+    a.going = if a.wants { 1 } else { -1 }
+    a.tell(if a.wants { "sound shiftin" } else { "sound shiftout" })
+}
+
+/// Gets on with whatever was typed while he was busy.
+fn App.next(mut a: App) {
+    // an ending is not to be typed past
+    if a.game.dead || a.game.over { a.queued.clear(); return }
+    if a.held() || a.errand != "" || a.queued.len() == 0 { return }
+    a.command(a.queued.remove(0) catch { _ => return })
+}
+
+/// A change of mind: whatever he was on his way to do is dropped.
+fn App.instead(mut a: App, line: str) {
+    if a.leaving < 0.0 { a.errand = ""; a.queued.clear(); a.march = 99 }
+    a.command(line)
+}
+
+/// Runs a command as if it had been typed. If it is about something across the room, he walks over to it first.
+pub fn App.command(mut a: App, line: str) {
+    let t = std.text.trim(line)
+    if a.film != "" || a.card != "" { return }
+    // said while the narrator is drawing breath: it is not lost, it waits its turn
+    if a.pause > 0.0 { if t.len() > 0 && a.queued.len() < 12 && !a.title { a.queued.push(t.clone()) }; return }
+    // one thing after another, except where there is no time for that
+    if a.leaving >= 0.0 || a.march < 90 && (a.at_room != world.CAVERN || a.march == world.CAVERN) || a.errand != "" && a.way.len() > 0 && a.at_room != world.CAVERN && !a.game.dead { if t.len() > 0 && a.queued.len() < 12 { a.queued.push(t.clone()) }; return }
+    if a.title {
+        a.title = false
+        let hushed = a.game.hushed
+        a.game = story.begin()
+        a.game.hushed = hushed
+        a.game.out.clear()
+        a.at_room = 99
+        a.later.clear()
+        let first: Vec<story.Event> = []
+        // he is at home already: the end of the film is played there
+        first.push(story.Event { kind: .Room, n: 100 })
+        first.push(story.Event { kind: .Film, text: "knocks" })
+        first.push(story.Event { kind: .Say, text: a.game.describe(true) })
+        a.take(move first)
+        return
+    }
+    if t.len() > 0 { a.past.push(t.clone()) }
+    a.past_at = a.past.len()
+    if a.game.dead && a.died < 1.6 { return }
+    a.errand = ""
+    a.march = 99
+    if a.arriving.len() > 0 { a.arriving.clear(); a.show_pack() }
+    // the next room is only a walk away
+    if a.leads(t) is .Some(n) {
+        a.put_away()
+        if !meets(a.at_room, n) { a.queued.insert(0, t.clone()) catch { _ => {} } }
+        a.set_off(if meets(a.at_room, n) { n } else if n < a.at_room { a.at_room - 1 } else { a.at_room + 1 })
+        return
+    }
+    if a.game.reach(t) is .Some(to) {
+        if !a.at_hand(t, to) {
+            a.put_away()
+            a.route(to)
+            a.errand = t.clone()
+            a.heed(t)
+            return
+        }
+    } else if a.at_room == world.CAVERN && a.way.len() > 0 {
+        // on his way to the wizard already: what needs him to be there can wait until he is
+        let v = story.read(t).verb
+        if v == story.Verb.Throw || v == story.Verb.Warm || v == story.Verb.Use || v == story.Verb.Hold || v == story.Verb.Attack { a.errand = t.clone(); return }
+    }
+    a.run(t)
+}
+
+/// Does it, here and now.
+fn App.run(mut a: App, line: str) {
+    a.put_away()
+    a.heed(line)
+    a.afresh = a.game.dead || a.game.over
+    // what he had just gained is gone with the rest of it
+    if story.read(line).verb == story.Verb.Restart { a.gains.clear(); if a.gain_t >= 0.0 { a.gain_t = -1.0; a.tell("note") } }
+    a.game.play(line)
+    a.drain()
+    a.afresh = false
+}
+
+pub const ENTER: u32 = 1001
+pub const ERASE: u32 = 1002
+pub const UP: u32 = 1003
+pub const DOWN: u32 = 1004
+pub const LEFT: u32 = 1005
+pub const RIGHT: u32 = 1006
+pub const TAB: u32 = 1007
+pub const ESC: u32 = 1008
+
+/// Whether a key pressed during a film is meant for it, and is not the last of what was pressed before it began.
+fn App.seen_enough(a: App) -> bool { a.film_t > 1.2 || a.film_on > 6.0 }
+
+fn App.letter(mut a: App, code: u32) {
+    if code < 32 || code >= 127 || a.line.len() >= 60 { return }
+    // LOOK, not OOK: but the same key over and over is only somebody trying to wake him
+    if a.woke != "" {
+        let same = true
+        for i in 0..a.woke.len() { if a.woke.byte(i).to_u32() != code { same = false } }
+        if a.line == "" && !same && a.time - a.woke_t < 0.9 { a.line = a.woke.clone() }
+        a.woke = ""
+    }
+    a.line.push_byte(code.to_u8())
+    a.tell("sound key")
+}
+fn App.erase(mut a: App) { if a.line.len() > 0 { let n = a.line.len() - 1; let cut = a.line[..n].clone(); a.line = move cut } }
+
+/// What is typed at the prompt over a film or a page of story is kept for when it is over. Says whether the key was such.
+fn App.ahead(mut a: App, code: u32) -> bool {
+    if a.u > 0.5 && !a.typing { return false }
+    if a.line.len() == 0 && (code <= 32 || code >= 127) { return false }
+    match code {
+        ENTER => {
+            // a film is only skipped by it: what was typed can be seen at the prompt then, and sent
+            if a.card == "" || std.text.trim(a.line).len() == 0 { return false }
+            if a.queued.len() < 12 { a.queued.push(a.line.clone()) }
+            a.line = ""
+            a.typing = false
+            if a.card_t > 0.5 { a.card_over() }
+        }
+        ERASE => a.erase()
+        ESC => { a.line = "" }
+        _ => a.letter(code)
+    }
+    true
+}
+
+pub fn App.key(mut a: App, code: u32) {
+    if code == TAB { a.toggle(); return }
+    let go = code == ENTER || code == 32
+    if (a.film != "" || a.card != "") && a.ahead(code) { return }
+    if a.film != "" { if code == ESC || (go && a.seen_enough()) { a.tell("skip") } ; return }
+    if a.card != "" { if (code == ESC || go) && a.card_t > 0.5 { a.card_over() } ; return }
+    if a.title { if go { a.command("") } ; return }
+    if a.game.dead {
+        if !go && (code < 65 || code >= 128) { return }
+        if a.time - a.woke_t > 0.9 { a.woke = ""; a.midway = a.u <= 0.5 && a.died < 1.6 }
+        a.woke_t = a.time
+        if a.midway && a.died < 3.5 { a.woke = ""; return }
+        if code == ENTER || a.u > 0.5 { a.woke = "" } else if code != 32 || a.woke != "" { a.woke.push_byte(code.to_u8()) }
+        a.line = ""
+        a.command("again")
+        return
+    }
+    if a.fin >= 0.0 { a.last_word(code); return }
+    if a.told_all() { if go { a.last_page() } ; return }
+    if a.game.over { if go && a.u < 0.5 && a.shown > 60.0 && a.shown < a.said_by { a.shown = a.said_by } ; return }
+    let inside = a.u > 0.5
+    if inside && !a.typing {
+        if a.asks != "" {
+            let i = a.asks.find("|") ?? 0
+            let first = code == 49 || (a.asks == "yes|no" && (code == 89 || code == 121))
+            let second = code == 50 || (a.asks == "yes|no" && (code == 78 || code == 110))
+            if first || second { let l = if first { a.asks[..i].clone() } else { a.asks[i + 1..].clone() }; a.command(l); return }
+        }
+        match code {
+            47 => { a.typing = true; a.line = ""; a.push_x = 0.0; a.push_z = 0.0 }
+            101 | 69 | 32 => a.touch(false)
+            113 | 81 => a.touch(true)
+            _ => {}
+        }
+        return
+    }
+    match code {
+        ENTER => {
+            let l = a.line.clone()
+            a.line = ""
+            a.typing = false
+            if std.text.trim(l).len() > 0 { a.command(l) }
+        }
+        ERASE => a.erase()
+        ESC => { a.line = ""; a.typing = false }
+        UP => { if a.past_at > 0 { a.past_at -= 1; a.line = a.past[a.past_at].clone() } }
+        DOWN => { if a.past_at + 1 < a.past.len() { a.past_at += 1; a.line = a.past[a.past_at].clone() } else { a.past_at = a.past.len(); a.line = "" } }
+        LEFT => if a.line.len() == 0 && !inside { a.amble(true) }
+        RIGHT => if a.line.len() == 0 && !inside { a.amble(false) }
+        _ => a.letter(code)
+    }
+}
+
+/// Keys that are held down in the real view: steps, and turns of the head. The page says so whenever that changes.
+pub fn App.walk(mut a: App, side: f32, ahead: f32, fast: bool, spin: f32, tilt: f32) {
+    let on = a.u >= 1.0 && !a.typing
+    a.push_x = if on { side } else { 0.0 }
+    a.push_z = if on { ahead } else { 0.0 }
+    a.fast = fast
+    a.spin_x = if on { spin } else { 0.0 }
+    a.spin_y = if on { tilt } else { 0.0 }
+}
+
+/// Arrow keys in the terminal: walk that way across the picture, and on out of it where there is a way out.
+fn App.amble(mut a: App, left: bool) {
+    if a.busy() { return }
+    let x = a.stood().x
+    let best: Option<u64> = .None
+    let gap: f32 = 1000.0
+    for i in 0..world.STANDS.len() {
+        if world.STANDS[i].room != a.at_room || !his_own(i) { continue }
+        let dx = place(i).x - x
+        if (dx < 0.0) == left && std.f32.abs(dx) > 11.0 && std.f32.abs(dx) < gap { gap = std.f32.abs(dx); best = .Some(i) }
+    }
+    a.errand = ""
+    a.put_away()
+    if best is .Some(to) { a.route(to); return }
+    for e in exits(a.at_room) {
+        let p = world.project(e.to)
+        if e.stand == a.spot && std.f32.abs(p.x - x) > 3.0 && (p.x < x) == left { a.command(e.line); return }
+    }
+}
+
+/// A click while there is nothing to choose leads on: past a film, a page of story or an ending, or to another try. Says whether
+/// it was that.
+fn App.onward(mut a: App) -> bool {
+    if a.film != "" { if a.seen_enough() { a.tell("skip") } ; return true }
+    // one made too soon was meant for something else
+    if a.card != "" { if a.card_t > 0.5 { a.card_over() } ; return true }
+    if a.game.dead { a.command("again"); return true }
+    if a.told_all() { a.last_page(); return true }
+    false
+}
+
+/// Does the obvious thing to whatever is in the middle of the view, or looks at it.
+pub fn App.touch(mut a: App, look: bool) {
+    if a.onward() || a.fin >= 0.0 { return }
+    if a.title { if !look { a.command("") } ; return }
+    // with a letter in his hand, that is what this is about
+    if a.paper != 0 && a.u >= 1.0 { a.put_away(); a.said.clear(); a.tell("hush"); return }
+    let all = a.game.targets()
+    let i = a.aim(all)
+    if a.offers_letter(i) { a.instead("read letter"); return }
+    if i < 0 { return }
+    let cmd = if look { all[i.to_u64()].look.clone() } else { all[i.to_u64()].doing.clone() }
+    a.instead(cmd)
+}
+
+/// The letter in his pocket, on the second try: offered before he has gone anywhere, and after that wherever there is nothing else to be done.
+fn App.offers_letter(a: App, at: i64) -> bool {
+    if !a.game.unread() || a.at_room != world.MOUTH { return false }
+    let s = world.STANDS[3].at
+    at < 0 || std.f32.abs(a.pos.x - s.x) + std.f32.abs(a.pos.z - s.z) < 0.9
+}
+
+fn App.aim(a: App, all: Vec<story.Target>) -> i64 {
+    let eye = a.head()
+    let k = std.f32.tan(a.fov * 0.5)
+    let cam = pano.camera(eye, a.yaw, a.pitch, 0.0, a.fov, 2, 2)
+    let ray = world.P3.add(world.P3.add(cam.ahead, world.P3.mul(cam.right, a.px * k)), world.P3.mul(cam.up, a.py * k))
+    let d = world.P3.mul(ray, 1.0 / world.P3.length(ray))
+    let best: i64 = -1
+    let score: f32 = 1.0
+    for i in 0..all.len() {
+        let v = world.P3.sub(all[i].at, eye)
+        let l = std.f32.max(world.P3.length(v), 0.1)
+        let c = world.P3.dot(v, d) / l
+        if c < 0.3 { continue }
+        let off = std.f32.sqrt(std.f32.max(1.0 - c * c, 0.0))
+        let room = std.f32.min(all[i].wide / l + 0.035, 0.6)
+        // small things in front of big ones win
+        let q = off / room
+        // and what he is already looking at he goes on looking at, so that the offer does not change under his finger
+        let worth = q * (0.15 + room) * (if a.focus != "" && std.text.starts_with(a.focus, "${all[i].name}|") { 0.86 } else { 1.0f32 })
+        if q < 1.0 && worth < score { score = worth; best = i.to_i64() }
+    }
+    best
+}
+
+pub fn App.tap(mut a: App, row: u64, col: u64) {
+    if a.onward() { return }
+    if a.title { a.command(""); return }
+    let cmd = ""
+    for l in a.tty.links { if l.row == row && col >= l.from && col < l.to { cmd = l.cmd.clone() } }
+    if a.fin >= 0.0 { if cmd == "\n" { a.last_word(ENTER) } else if cmd == "\x1b" { a.last_word(ESC) } ; return }
+    if cmd == "\t" { a.toggle() } else if cmd != "" { a.command(cmd) }
+}

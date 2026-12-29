@@ -1,0 +1,205 @@
+/// The cavern as one signed distance field: floor, walls, ceiling and every painted spike.
+namespace bloodshot.evil
+
+@derive(Copy)
+pub struct CavernIce { pub seed: u32 }
+
+priv fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = std.f32.max(k - std.f32.abs(a - b), 0.0) / k
+    std.f32.min(a, b) - h * h * k * 0.25
+}
+
+/// One leaning crystal: flat facets that meet at the tip, each at its own distance from the axis.
+priv fn crystal(p: bloodshot.V3, foot: world.P3, tip: world.P3, radius: f32, seed: f32) -> f32 {
+    let ax = tip.x - foot.x
+    let ay = tip.y - foot.y
+    let az = tip.z - foot.z
+    let t = (p.y - foot.y) / ay
+    let dx = p.x - (foot.x + ax * t)
+    let dz = p.z - (foot.z + az * t)
+    let reach = std.f32.sqrt(dx * dx + dz * dz)
+    if reach > radius * 1.6 + 0.5 { return reach - radius * 1.1 }
+    let sides: u64 = 6 + (hash(seed * 3.7) * 2.99).to_u64()
+    let slope = std.f32.sqrt(1.0 + radius * radius / (ay * ay))
+    let d: f32 = -100.0
+    for i in 0..sides {
+        let k = i.to_f32()
+        let ang = (k + 0.62 * hash(seed + k * 1.31)) * std.f32.TAU / sides.to_f32()
+        let out = 0.74 + 0.26 * hash(seed * 1.9 + k * 2.17)
+        // a facet that lies back a little more or less than the others
+        let lay = 0.96 + 0.10 * hash(seed * 2.3 + k * 0.77)
+        d = std.f32.max(d, dx * std.f32.cos(ang) + dz * std.f32.sin(ang) - radius * out * (lay - t))
+    }
+    d / slope
+}
+
+/// A spire: one tall crystal shouldering two or three broken ones.
+pub fn spire(p: bloodshot.V3, foot: world.P3, tip: world.P3, radius: f32, seed: f32) -> f32 {
+    let tall = tip.y - foot.y
+    let d = crystal(p, foot, tip, radius, seed)
+    if d > radius + 0.6 { return d }
+    let small: u64 = if std.f32.abs(tall) > 1.6 { 3 } else { 2 }
+    for i in 0..small {
+        let k = seed * 5.1 + i.to_f32() * 3.3
+        let a = std.f32.TAU * hash(k)
+        let off = radius * (0.50 + 0.30 * hash(k + 1.0))
+        let ox = std.f32.cos(a) * off
+        let oz = std.f32.sin(a) * off
+        let h = 0.30 + 0.38 * hash(k + 2.0)
+        let f = world.p3(foot.x + ox, foot.y, foot.z + oz)
+        let q = world.p3(world.mix(foot.x, tip.x, h) + ox * 1.25, foot.y + tall * h, world.mix(foot.z, tip.z, h) + oz * 1.25)
+        d = std.f32.min(d, crystal(p, f, q, radius * (0.42 + 0.2 * hash(k + 3.0)), k))
+    }
+    d
+}
+
+priv fn hash(i: f32) -> f32 {
+    let s = std.f32.sin(i * 12.9898 + 4.1414) * 43758.547
+    s - std.f32.floor(s)
+}
+
+priv fn painted(p: bloodshot.V3) -> f32 {
+    let best: f32 = 100.0
+    for i in 0..world.CAVERN_SPIKES.len() {
+        let s = world.CAVERN_SPIKES[i]
+        let base_px = (s.lx + s.rx) * 0.5
+        let low = std.f32.max(s.ly, s.ry)
+        let tip = world.unproject(s.ax, s.ay, s.depth)
+        // broad cheap reject before unprojecting the foot
+        if std.f32.abs(p.x - tip.x) > 5.0 || std.f32.abs(p.z - tip.z) > 5.0 { continue }
+        let fx = (base_px - world.CENTER_X) / world.FOCAL * s.depth
+        let gy = world.cavern_ground(fx, 0.0 - s.depth) - 0.25
+        // the painted edge continues down to the ground: widen by similar triangles
+        let mark = world.unproject(base_px, low, s.depth)
+        let half = (s.rx - s.lx) * 0.5 / world.FOCAL * s.depth
+        let tall = std.f32.max(tip.y - mark.y, 0.2)
+        let full = std.f32.max(tip.y - gy, tall)
+        let radius = std.f32.min(half * full / tall, half * 1.9 + 0.2) * 1.12
+        let lean = (base_px - s.ax) / world.FOCAL * s.depth
+        let foot = world.p3(tip.x + lean * std.f32.min(full / tall, 1.5), gy, 0.0 - s.depth)
+        best = smin(best, spire(p, foot, tip, radius, i.to_f32() * 2.3), 0.22)
+    }
+    for i in 0..world.STUMPS.len() {
+        let (foot, wide, top) = world.STUMPS[i]
+        if std.f32.abs(p.x - foot.x) > 3.0 || std.f32.abs(p.z - foot.z) > 3.0 { continue }
+        let k = i.to_f32() * 3.1 + 41.0
+        // a spire that would have gone on for metres, snapped off along a slant, with splinters standing up from the break
+        let tall = top - foot.y
+        let body = crystal(p, foot, world.p3(foot.x + 0.25, foot.y + tall * 6.5, foot.z - 0.1), wide * 1.05, k)
+        let slant = top - 0.10 + 0.22 * (p.x - foot.x) - 0.16 * (p.z - foot.z) + 0.07 * std.f32.sin(p.x * 17.0) * std.f32.sin(p.z * 14.0 + k)
+        let d = std.f32.max(body, (p.y - slant) * 0.86)
+        for j in 0..3u64 {
+            let a = k + j.to_f32() * 2.2
+            let ox = std.f32.cos(a) * wide * 0.72
+            let oz = std.f32.sin(a) * wide * 0.72
+            d = std.f32.min(d, crystal(p, world.p3(foot.x + ox, foot.y, foot.z + oz), world.p3(foot.x + ox * 1.35, foot.y + tall * (0.55 + 0.16 * j.to_f32()), foot.z + oz * 1.35), wide * 0.46, a))
+        }
+        best = smin(best, d, 0.10)
+    }
+    best
+}
+
+/// Spires the painter never shows: behind the matched camera, at the sides, and hanging overhead.
+priv fn unseen(p: bloodshot.V3) -> f32 {
+    let best: f32 = 100.0
+    for i in 0..46u64 {
+        let k = i.to_f32()
+        let a = k * 2.39996
+        let ring = 8.2 + hash(k) * 3.8
+        let x = 1.0 + std.f32.cos(a) * ring * 1.12
+        let z = -7.5 + std.f32.sin(a) * ring
+        let (s, c) = world.cavern_path(x, z)
+        let in_view = z < -2.0 && std.f32.abs(x) < 0.66 * (0.0 - z) + 0.8
+        if in_view || (std.f32.abs(c) < 1.9 && s > -2.0) || (x * x + z * z < 3.6) { continue }
+        if std.f32.abs(p.x - x) > 3.6 || std.f32.abs(p.z - z) > 3.6 { continue }
+        let g = world.cavern_ground(x, z)
+        let tall = 1.4 + hash(k + 7.0) * 4.6
+        let foot = world.p3(x, g - 0.3, z)
+        let tip = world.p3(x + (hash(k + 3.0) - 0.5) * 1.1, g + tall, z + (hash(k + 5.0) - 0.5) * 1.1)
+        best = smin(best, spire(p, foot, tip, 0.35 + tall * 0.19, k), 0.3)
+    }
+    for i in 0..70u64 {
+        let k = i.to_f32() + 100.0
+        let x = -10.0 + hash(k) * 24.0
+        let z = -21.0 + hash(k * 1.7) * 26.0
+        if std.f32.abs(p.x - x) > 1.7 || std.f32.abs(p.z - z) > 1.7 { continue }
+        let len = 0.7 + hash(k * 2.3) * hash(k * 3.1) * 5.0
+        let top = ceiling(x, z)
+        best = smin(best, spire(p, world.p3(x, top + 0.4, z), world.p3(x + 0.1, top - len, z), 0.16 + len * 0.13, k), 0.35)
+    }
+    best
+}
+
+priv fn ceiling(x: f32, z: f32) -> f32 {
+    let dx = (x - 1.0) / 15.0
+    let dz = (z + 8.0) / 14.0
+    8.8 - 5.2 * (dx * dx + dz * dz) + 0.7 * std.f32.sin(x * 0.7) * std.f32.sin(z * 0.6 + 1.0)
+}
+
+priv fn pillar(p: bloodshot.V3) -> f32 {
+    let c = world.PILLAR
+    let dx = p.x - c.x
+    let dz = p.z - c.z
+    let t = world.clamp01((p.y - c.y) / (world.PILLAR_TOP - c.y))
+    let ang = std.f32.atan2(dz, dx)
+    let r = std.f32.sqrt(dx * dx + dz * dz)
+    let flute = std.f32.abs(std.f32.sin(ang * 3.5 + t * 1.1)) * 0.11 + std.f32.abs(std.f32.sin(ang * 8.0 - t * 2.0)) * 0.045
+    let body = world.mix(1.16, 0.60, std.f32.pow(t, 0.75)) - 0.12 + flute
+    // the top is a shallow saddle with a raised rim, as painted
+    let rim = world.PILLAR_TOP - 0.27 + 0.30 * world.smooth(0.20, 0.64, r) + 0.05 * std.f32.sin(ang * 3.0 + 1.0)
+    let side = (r - body) * 0.8
+    std.f32.max(side, (p.y - rim) * 0.8)
+}
+
+impl bloodshot.SdfField for CavernIce {
+    fn dist(f: CavernIce, p: bloodshot.V3) -> f32 {
+        let ns = bloodshot.Noise { seed: f.seed }
+        let (s, c) = world.cavern_path(p.x, p.z)
+        // trampled path, rough shoulders
+        let off = world.smooth(0.9, 2.4, std.f32.abs(c)) + world.smooth(1.0, -2.0, s) * 0.5
+        let lumps = ns.fbm3(p.x * 0.55, 3.0, p.z * 0.55, 3u32) * 0.75 * world.clamp01(off)
+        let shoulder = 0.45 * world.smooth(1.2, 2.6, std.f32.abs(c)) * world.smooth(-1.0, 1.5, s)
+        let floor = (p.y - world.cavern_ground(p.x, p.z) - lumps - shoulder) * 0.72
+        let roof = (ceiling(p.x, p.z) - p.y) * 0.75
+        // walls close the room outside everything painted
+        let wx = (p.x - 1.4) / 13.6
+        let wz = (p.z + 8.4) / 14.6
+        let wall = (1.0 - std.f32.sqrt(wx * wx + wz * wz)) * 11.0
+        let d = smin(floor, painted(p), 0.30)
+        d = smin(d, unseen(p), 0.30)
+        d = smin(d, pillar(p), 0.10)
+        d = smin(d, smin(roof, wall, 1.6), 0.8)
+        // the stairs come up behind it all, inside a wall of ice that the doorway is cut through
+        let g = world.abroad(world.CAVERN, world.p3(p.x, p.y, p.z))
+        let w = world.WAYS[3]
+        let q = w.from(g)
+        let deep: f32 = 0.0
+        if std.f32.abs(q.x + 5.0) < 9.0 && q.z > -3.0 && q.z < 8.5 && q.y > -4.0 && q.y < 4.5 {
+            let air = stairwell(world.CAVERN, q)
+            // how far out along the last piece of the way: past the end of it is the open cavern
+            let out = (q.x - w.side * w.long) * w.dir.x + q.z * w.dir.z
+            let shell = std.f32.max(air - 1.0, if q.x * w.side > w.long * 0.5 { (out - 4.75) * 0.9 } else { -9.0 })
+            d = smin(d, shell, 0.5)
+            d = smax(d, 0.0 - air, 0.10)
+            deep = world.smooth(0.6, 0.2, air) * (if q.x * w.side > w.long * 0.5 { world.smooth(5.2, 4.7, out) } else { 1.0f32 })
+            // in there it is what the furnace sees of it, to the last icicle
+            if deep > 0.0 {
+                let own = bloodshot.Noise { seed: 71u32 }
+                let same = weathered(std.f32.max(smin(0.0 - air, way_fringe(p, world.CAVERN), 0.10), -9.0), own, g)
+                if deep >= 1.0 { return same }
+                d = world.mix(d, same / 0.92, deep)
+            }
+        }
+        // the crack at the foot of the pillar
+        let cut = world.cleft(p.x, p.z)
+        if cut > -0.4 && p.y < 0.6 { d = smax(d, std.f32.min(cut, p.y - world.CLEFT.y + 0.75), 0.03) }
+        if std.f32.abs(d) > 0.45 { return d * 0.85 }
+        let calm = 1.0 - 0.85 * world.smooth(1.5, 0.7, std.f32.abs(c)) * world.smooth(0.3, 0.0, floor)
+        // moving air dishes the walls and roof; the crystals keep their faces
+        let cell = ns.worley3(p.x * 1.15, p.y * 1.15, p.z * 1.15).f1.value
+        let dish = (0.55 - cell) * 0.17 * world.smooth(2.4, 0.4, std.f32.min(roof, wall))
+        let coarse = ns.fbm3(p.x * 1.3, p.y * 0.9, p.z * 1.3, 3u32) * 0.055
+        let fine = std.f32.abs(ns.fbm3(p.x * 5.3, p.y * 2.9, p.z * 5.3, 3u32)) * 0.022
+        d * 0.92 + (dish + coarse - fine) * calm
+    }
+}

@@ -1,0 +1,332 @@
+/// Everyone in the pictures, traced from the pitch.
+namespace tui
+
+@derive(Copy, Eq)
+pub enum Pose { Stand, Walk, Duel, Throw, Crouch, Knock, Strike }
+
+/// How long the sword is in the air, and how far he goes with it.
+pub const STRUCK: f32 = 0.48
+pub fn lunge(t: f32) -> f32 { 0.0 - 21.0 * world.smooth(0.14, STRUCK, t) }
+
+/// Moves traced picture points: `s` is the size, `flip` turns the figure around.
+@derive(Copy)
+struct Rig { x: f32, y: f32, s: f32, flip: bool, ox: f32, oy: f32 }
+fn Rig.px(r: Rig, x: f32) -> f32 { if r.flip { r.x - (x - r.ox) * r.s } else { r.x + (x - r.ox) * r.s } }
+fn Rig.py(r: Rig, y: f32) -> f32 { r.y + (y - r.oy) * r.s }
+
+fn shape(mut p: Page, r: Rig, pts: [f32], tone: Tone, z: f32) {
+    let q: Vec<f32> = []
+    for i in 0..pts.len() / 2 { q.push(r.px(pts[i * 2])); q.push(r.py(pts[i * 2 + 1])) }
+    p.poly(q, tone, at(z))
+}
+fn limb(mut p: Page, r: Rig, ax: f32, ay: f32, bx: f32, by: f32, w0: f32, w1: f32, tone: Tone, z: f32) {
+    p.stroke(r.px(ax), r.py(ay), r.px(bx), r.py(by), std.f32.max(w0 * r.s, 1.1), std.f32.max(w1 * r.s, 1.1), tone, z)
+}
+fn blob(mut p: Page, r: Rig, x: f32, y: f32, rx: f32, ry: f32, tone: Tone, z: f32) {
+    p.disc(r.px(x), r.py(y), std.f32.max(rx * r.s, 0.6), std.f32.max(ry * r.s, 0.6), tone, z)
+}
+
+@derive(Copy)
+pub struct Hero {
+    /// Between the feet, in picture dots, and how tall he stands.
+    pub x: f32, pub y: f32, pub tall: f32
+    pub z: f32
+    pub flip: bool = false
+    pub pose: Pose = .Stand
+    /// Position in the stride, or in the blow, and whether the pod is in hand and warm.
+    pub step: f32 = 0.0
+    pub pod: bool = false
+    pub warm: bool = false
+    pub sword: bool = true
+    /// The wave that takes the picture apart starts in him: 0 to 1 whitens him.
+    pub flare: f32 = 0.0
+}
+
+/// The pod in the hand that has no sword in it, held low and behind him.
+fn spare(mut p: Page, t: Rig, body: Tone, z: f32, warm: bool) {
+    limb(mut p, t, 179.4, 81.4, 186.4, 87.4, 5.0, 4.4, body, z - 0.01)
+    limb(mut p, t, 186.4, 87.4, 188.6, 91.4, 4.4, 3.8, body, z - 0.01)
+    blob(mut p, t, 189.2, 92.8, 2.3, 2.1, .White, z - 0.02)
+    blob(mut p, t, 190.0, 97.4, 3.8, 4.4, if warm { Tone.Blush } else { Tone.Frost }, z - 0.02)
+    limb(mut p, t, 190.0, 92.8, 190.0, 101.8, 1.2, 1.2, .White, z - 0.03)
+}
+
+/// The blacksmith's apprentice: pink from collar to boots, black hair, a sword as long as an argument.
+pub fn hero(mut p: Page, h: Hero) {
+    let s = h.tall / 52.5
+    let r = Rig { x: h.x, y: h.y, s, flip: h.flip, ox: 168.5, oy: 115.4 }
+    let z = h.z
+    let body = if h.flare > 0.66 { Tone.White } else if h.flare > 0.33 { Tone.Blush } else { Tone.Pink }
+    let duck = if h.pose == Pose.Crouch { 17.0f32 } else { 0.0f32 }
+    // legs
+    if h.pose == Pose.Crouch {
+        shape(mut p, r, [166.0, 108.0, 178.0, 106.0, 183.0, 111.0, 180.0, 115.4, 168.0, 115.4, 170.0, 112.0], body, z)
+        shape(mut p, r, [160.0, 104.0, 172.0, 104.0, 166.0, 115.4, 156.0, 115.4, 156.0, 113.0, 160.0, 111.5], body, z)
+    } else if h.pose == Pose.Walk {
+        let a = std.f32.sin(h.step * std.f32.TAU) * 7.0
+        for i in 0..2u64 {
+            let k = if i == 0 { a } else { 0.0 - a }
+            let bend = std.f32.max(k, 0.0) * 0.35
+            limb(mut p, r, 172.3, 91.5, 172.0 + k * 0.45 - bend, 103.0, 8.6, 6.4, body, z)
+            limb(mut p, r, 172.0 + k * 0.45 - bend, 102.0, 171.0 + k, 113.6 - bend * 0.5, 6.4, 5.4, body, z)
+            limb(mut p, r, 173.0 + k, 114.2 - bend * 0.5, 166.5 + k, 114.6 - bend * 0.5, 2.6, 2.4, body, z)
+        }
+    } else {
+        shape(mut p, r, [167.4, 90.6, 172.8, 90.6, 172.0, 97.9, 166.6, 104.4, 165.6, 112.4, 166.6, 115.5, 155.3, 115.5, 155.6, 112.6, 161.0, 111.8, 162.3, 102.8, 167.0, 97.9], body, z)
+        shape(mut p, r, [170.6, 90.6, 177.0, 90.6, 179.0, 100.0, 180.9, 113.9, 169.4, 114.8, 169.8, 112.2, 174.8, 111.1, 172.3, 104.2, 171.2, 97.9], body, z)
+    }
+    // torso, belt, the near arm on the hip
+    let t = Rig { y: r.y + duck * s, ..r }
+    shape(mut p, t, [165.7, 76.4, 169.6, 74.4, 174.8, 74.7, 182.3, 81.3, 177.6, 86.1, 177.5, 90.8, 167.2, 90.8, 166.6, 82.6], body, z)
+    if s > 0.6 {
+        limb(mut p, t, 175.3, 80.8, 179.0, 83.0, 1.1, 1.1, .Black, z)
+        limb(mut p, t, 179.0, 83.0, 173.6, 85.6, 1.1, 1.1, .Black, z)
+        blob(mut p, t, 171.9, 87.0, 1.9, 1.7, .White, z)
+        limb(mut p, t, 167.2, 90.8, 177.5, 90.8, 1.2, 1.2, .White, z)
+        blob(mut p, t, 171.2, 90.6, 1.5, 1.3, .White, z)
+    }
+    // head: white halo, black hair, white face
+    blob(mut p, t, 173.6, 69.2, 8.6, 7.4, .White, z + 0.02)
+    shape(mut p, t, [166.8, 66.4, 172.0, 65.6, 175.4, 68.4, 174.8, 74.6, 170.0, 75.2, 167.0, 73.6, 165.6, 70.4], .White, z)
+    shape(mut p, t, [166.6, 66.4, 167.4, 63.4, 171.0, 62.3, 176.0, 62.8, 180.6, 65.6, 181.7, 69.6, 180.7, 73.9, 176.5, 75.0, 174.6, 71.2, 174.4, 68.2, 170.7, 66.2], .Black, z)
+    if s > 0.6 {
+        blob(mut p, t, 170.4, 69.2, 0.8, 0.8, .Black, z)
+        limb(mut p, t, 167.6, 72.8, 169.8, 72.8, 1.0, 1.0, .Black, z)
+    }
+    // the far arm and what it holds
+    match h.pose {
+        .Duel => {
+            limb(mut p, t, 167.4, 77.6, 156.2, 70.6, 5.6, 4.6, body, z)
+            limb(mut p, t, 151.4, 65.2, 127.4, 44.2, 4.0, 1.6, .White, z)
+            limb(mut p, t, 151.2, 67.9, 156.4, 64.9, 1.5, 1.5, .White, z)
+            blob(mut p, t, 154.6, 68.7, 2.6, 2.4, .White, z)
+            if h.pod { spare(mut p, t, body, z, h.warm) }
+        }
+        .Strike => {
+            if h.pod { spare(mut p, t, body, z, h.warm) }
+            // back over the shoulder, round, and stuck
+            let back = world.smooth(0.0, 0.24, h.step)
+            let k = world.clamp01((h.step - 0.27) / (STRUCK - 0.27))
+            k = k * k
+            let hx = world.mix(world.mix(154.6, 171.0, back), 153.0, k)
+            let hy = world.mix(world.mix(68.7, 58.0, back), 66.0, k)
+            let turn = world.mix(world.mix(-0.86, 0.72, back), -1.02, k)
+            let tx = hx + std.f32.sin(turn) * 33.0
+            let ty = hy - std.f32.cos(turn) * 33.0
+            limb(mut p, t, 167.4, 77.6, hx, hy + 1.6, 5.6, 4.6, body, z)
+            limb(mut p, t, hx, hy, tx, ty, 4.0, 1.6, .White, z)
+            let gx = std.f32.cos(turn) * 3.4
+            let gy = std.f32.sin(turn) * 3.4
+            limb(mut p, t, world.mix(hx, tx, 0.10) - gx, world.mix(hy, ty, 0.10) - gy, world.mix(hx, tx, 0.10) + gx, world.mix(hy, ty, 0.10) + gy, 1.5, 1.5, .White, z)
+            // the cold comes down it from the far end
+            let run = world.smooth(0.85, 1.45, h.step - STRUCK)
+            if run > 0.0 { limb(mut p, t, tx, ty, world.mix(tx, hx, run), world.mix(ty, hy, run), 2.4, 3.6, .Cyan, z - 0.02) }
+            blob(mut p, t, hx, hy, 2.6, 2.4, if run >= 1.0 { Tone.Cyan } else { Tone.White }, z - 0.03)
+        }
+        .Throw => {
+            // wound up behind the shoulder, then let go
+            limb(mut p, t, 169.0, 77.0, world.mix(181.0, 154.0, h.step), world.mix(66.0, 71.0, h.step), 5.6, 4.6, body, z)
+            blob(mut p, t, world.mix(182.6, 152.0, h.step), world.mix(63.6, 69.4, h.step), 2.6, 2.4, .White, z)
+        }
+        .Knock => {
+            limb(mut p, t, 167.4, 77.6, 158.0, 72.0, 5.4, 4.6, body, z)
+            blob(mut p, t, 156.2 - 2.0 * std.f32.abs(std.f32.sin(h.step * std.f32.PI * 3.0)), 70.2, 2.6, 2.4, .White, z)
+        }
+        _ => {
+            limb(mut p, t, 168.0, 77.6, 162.6, 84.0, 5.2, 4.6, body, z)
+            limb(mut p, t, 162.6, 83.4, 159.4, 89.0, 4.6, 4.0, body, z)
+            blob(mut p, t, 158.8, 90.2, 2.3, 2.1, .White, z)
+            if h.pod {
+                blob(mut p, t, 157.6, 92.6, 3.4, 4.0, if h.warm { Tone.Blush } else { Tone.Frost }, z)
+                limb(mut p, t, 157.6, 88.6, 157.6, 96.6, 1.2, 1.2, .White, z)
+            }
+            if h.sword && s > 0.6 {
+                limb(mut p, t, 177.6, 88.6, 186.0, 108.0, 2.8, 1.2, .White, z + 0.02)
+                limb(mut p, t, 175.2, 90.6, 180.2, 88.4, 1.2, 1.2, .White, z)
+            }
+        }
+    }
+}
+
+@derive(Copy)
+pub struct Mage {
+    /// Lift above the pillar in dots, brightness of the scepter 0..1, and how far it is raised.
+    pub bob: f32 = 0.0
+    pub glow: f32 = 0.0
+    /// He has just fired, and the stone in the scepter is dark: the time to go for him.
+    pub spent: bool = false
+    pub aim: f32 = 0.0
+    /// 0 whole, 1 a puddle and an empty robe.
+    pub melt: f32 = 0.0
+}
+
+const WZ: f32 = 7.2
+
+fn emblem(mut p: Page, x: f32, y: f32) {
+    p.disc(x, y, 6.6, 3.5, .Black, WZ - 0.30)
+    p.disc(x, y, 5.6, 2.6, .White, WZ - 0.31)
+    p.disc(x, y, 2.6, 2.5, .Black, WZ - 0.32)
+    p.disc(x + 0.3, y - 0.3, 1.3, 1.2, .Pink, WZ - 0.33)
+    p.path([x - 6.4, y - 3.0, x - 3.2, y - 5.0, x + 2.4, y - 5.2, x + 6.4, y - 3.0], .Black, WZ - 0.32, false)
+}
+
+/// The Evil Wizard, hanging over his pillar with his beard frozen stiff.
+pub fn mage(mut p: Page, m: Mage) {
+    let u = std.f32.round(-5.0 - m.bob + m.melt * 6.0)
+    let sag = m.melt * 14.0
+    if m.melt > 0.97 { return }
+    // the staff goes behind the hand
+    let ox = 74.0 + m.aim * 7.0
+    let oy = 31.0 + u - m.aim * 5.0 + sag
+    p.stroke(46.8, 47.3 + u + sag * 1.4, 66.0, 35.8 + u + sag, 1.5, 2.2, .Cyan, WZ)
+    p.stroke(66.0, 35.8 + u + sag, ox - 2.0, oy + 1.0, 2.2, 2.6, .Cyan, WZ)
+    // arms, then the robe
+    p.poly([87.0, 41.4 + u, 80.0, 41.8 + u, 71.0, 37.6 + u + sag, 65.0, 40.2 + u + sag, 65.6, 44.2 + u + sag, 72.0, 43.4 + u + sag, 80.0, 47.0 + u, 87.0, 47.5 + u], .Cyan, at(WZ))
+    p.poly([95.0, 41.0 + u, 101.0, 41.6 + u, 108.0, 43.0 + u + sag, 114.4, 40.8 + u + sag, 117.4, 44.6 + u + sag, 110.0, 48.4 + u + sag, 101.0, 48.0 + u, 95.0, 47.5 + u], .Cyan, at(WZ))
+    p.disc(63.4, 38.2 + u + sag, 3.6, 2.6, .White, WZ - 0.1)
+    p.disc(117.2, 41.8 + u + sag, 3.2, 2.9, .White, WZ - 0.1)
+    let w = 1.0 - m.melt * 0.35
+    let robe: [f32; 32] = [
+        91.0 - 7.5 * w, 40.0 + u, 98.5, 40.0 + u, 101.6, 43.4 + u, 103.6, 47.4 + u, 105.0, 52.0 + u, 105.2, 57.0 + u, 103.6, 61.8 + u, 99.6, 65.8 + u
+        95.0, 68.2 + u, 90.8, 69.4 + u, 86.6, 68.2 + u, 82.0, 65.8 + u, 78.2, 61.8 + u, 76.8, 57.0 + u, 77.2, 52.0 + u, 79.4, 46.4 + u
+    ]
+    p.poly(robe[..], .Cyan, at(WZ - 0.25))
+    emblem(mut p, 83.4, 48.6 + u)
+    emblem(mut p, 98.4, 48.6 + u)
+    emblem(mut p, 83.4, 60.6 + u)
+    emblem(mut p, 98.4, 60.6 + u)
+    // hat, face, ears
+    p.poly([84.6, 35.8 + u, 85.4, 32.0 + u, 84.2, 29.4 + u, 80.4, 27.0 + u, 76.2, 26.6 + u, 80.0, 24.0 + u, 86.0, 24.2 + u, 92.4, 27.4 + u, 95.8, 31.6 + u, 97.0, 35.8 + u], .Cyan, at(WZ - 0.2))
+    p.path([88.6, 28.4 + u, 91.2, 29.6 + u, 90.4, 31.4 + u, 92.6, 32.6 + u], .Black, WZ - 0.22, false)
+    p.stroke(83.6, 35.8 + u, 98.0, 35.8 + u, 1.2, 1.2, .Black, WZ - 0.24)
+    p.disc(90.8, 38.8 + u, 6.6, 3.2, .White, WZ - 0.26)
+    p.disc(84.4, 38.4 + u, 1.7, 2.1, .White, WZ - 0.24)
+    p.disc(97.2, 38.4 + u, 1.7, 2.1, .White, WZ - 0.24)
+    p.dot(88, (37.6 + u).to_i64(), PINK, 1.0 / (WZ - 0.3))
+    p.dot(89, (37.6 + u).to_i64(), BLACK, 1.0 / (WZ - 0.3))
+    p.dot(92, (37.6 + u).to_i64(), BLACK, 1.0 / (WZ - 0.3))
+    p.dot(93, (37.6 + u).to_i64(), PINK, 1.0 / (WZ - 0.3))
+    // the beard: one long white icicle of a thing, edged so it reads against the robe
+    p.poly([84.8, 40.0 + u, 97.0, 40.0 + u, 96.8, 46.0 + u, 94.8, 53.0 + u, 92.8, 60.0 + u, 91.2, 67.6 + u, 89.6, 60.0 + u, 87.0, 53.0 + u, 85.0, 46.0 + u], .Black, at(WZ - 0.34))
+    p.poly([86.0, 39.6 + u, 95.8, 39.6 + u, 95.6, 45.6 + u, 93.6, 52.6 + u, 91.8, 59.4 + u, 91.0, 65.6 + u, 90.2, 59.4 + u, 88.0, 52.6 + u, 86.2, 45.6 + u], .White, at(WZ - 0.35))
+    p.line(88.6, 43.0 + u, 90.2, 56.0 + u, .Cyan, WZ - 0.36, WZ - 0.36)
+    p.line(93.2, 42.4 + u, 91.8, 53.0 + u, .Cyan, WZ - 0.36, WZ - 0.36)
+    p.line(91.0, 47.0 + u, 91.0, 60.0 + u, .Cyan, WZ - 0.36, WZ - 0.36)
+    // the scepter's crown
+    let g = m.glow * (1.0 - m.melt)
+    let out = 13.5 + g * 7.0
+    for i in 0..9u64 {
+        let a = i.to_f32() / 9.0 * std.f32.TAU + 0.35
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        let k = out * (if i % 2 == 0 { 1.0f32 } else { 0.76f32 })
+        p.poly([ox + c * k, oy + s * k * 0.84, ox - s * 2.6 + c * 3.0, oy + (c * 2.6 + s * 3.0) * 0.84, ox + s * 2.6 + c * 3.0, oy + (s * 3.0 - c * 2.6) * 0.84], if g > 0.55 { Tone.White } else { Tone.Cyan }, at(WZ - 0.05))
+    }
+    p.disc(ox, oy, 6.0, 5.2, .Black, WZ - 0.07)
+    if m.spent { p.path([ox - 1.8, oy - 1.6, ox + 0.2, oy + 0.2, ox - 0.6, oy + 1.8], .Cyan, WZ - 0.08, false); return }
+    p.disc(ox, oy, 4.6 + g * 1.6, 4.0 + g * 1.4, if g > 0.7 { Tone.White } else if g > 0.3 { Tone.Blush } else { Tone.Pink }, WZ - 0.08)
+}
+
+/// The slain. Black with a glint of mail, half buried where they fell.
+pub fn dwarfs(mut p: Page) {
+    let t = Tone.Mail
+    // by the pillar, flat on his back, arms flung wide
+    limbs(mut p, [159.0, 90.6, 176.0, 85.0, 9.0, 8.0, 175.0, 83.6, 187.0, 79.4, 4.4, 3.8, 187.0, 79.6, 197.6, 77.2, 3.8, 3.4, 176.0, 87.0, 187.0, 85.6, 4.4, 3.8, 187.0, 85.6, 199.0, 81.6, 3.8, 3.4
+        164.0, 92.0, 171.0, 95.4, 3.4, 3.0, 171.0, 95.4, 178.0, 96.6, 3.0, 2.4, 163.0, 87.0, 165.0, 82.0, 3.4, 3.0, 165.0, 82.0, 171.4, 79.6, 3.0, 2.4, 198.0, 78.8, 198.4, 74.8, 3.0, 2.6, 199.4, 83.0, 200.4, 79.6, 3.0, 2.6], 8.3)
+    p.disc(154.8, 93.2, 3.8, 3.4, t, 8.3)
+    p.poly([145.4, 101.6, 150.4, 92.6, 155.0, 97.6], .Black, at(8.25))
+    // under the far wall, one boot in the air
+    limbs(mut p, [240.0, 63.4, 253.0, 63.4, 6.0, 7.0, 240.0, 62.6, 234.0, 59.6, 3.6, 3.2, 234.0, 60.0, 233.2, 51.4, 3.4, 3.0, 233.0, 51.8, 230.4, 51.4, 2.6, 2.4, 240.0, 65.0, 230.6, 65.6, 3.4, 3.2, 251.0, 61.6, 247.4, 57.4, 2.6, 2.2], 14.4)
+    p.disc(257.6, 63.0, 3.0, 2.8, t, 14.4)
+    p.poly([259.0, 60.4, 259.6, 66.2, 266.6, 64.4], .Black, at(14.3))
+    // over the edge of the ledge
+    limbs(mut p, [204.0, 114.6, 219.0, 114.6, 7.4, 8.4, 205.0, 114.4, 196.0, 117.4, 4.4, 3.8, 196.0, 117.4, 187.6, 116.6, 3.8, 3.4, 187.6, 116.8, 186.6, 111.8, 3.2, 2.8, 218.0, 112.0, 224.4, 109.0, 3.4, 3.0, 224.4, 109.4, 225.2, 99.0, 3.2, 2.6], 6.4)
+    p.disc(224.6, 115.6, 3.6, 3.2, t, 6.4)
+    limbs(mut p, [245.6, 100.0, 250.0, 91.6, 6.6, 6.0, 250.0, 92.0, 254.6, 83.4, 3.6, 3.0, 247.0, 95.0, 252.6, 96.6, 2.6, 2.2], 7.8)
+    p.disc(243.4, 103.2, 2.8, 2.6, t, 7.8)
+    limbs(mut p, [269.0, 73.6, 265.4, 83.0, 3.2, 2.6, 275.0, 74.0, 268.8, 85.0, 3.2, 2.6], 9.2)
+    // on the sill
+    limbs(mut p, [294.0, 56.4, 304.0, 55.4, 5.4, 5.6, 294.0, 56.0, 288.0, 54.0, 3.0, 2.8, 296.0, 58.4, 288.6, 59.8, 3.0, 2.8, 304.0, 53.6, 310.6, 52.6, 2.8, 2.4, 310.6, 53.0, 310.0, 46.8, 2.6, 2.2], 15.4)
+    p.disc(307.6, 55.6, 2.8, 2.6, t, 15.4)
+}
+/// Strokes in dwarf's mail: x, y to x, y, then the width at either end.
+fn limbs(mut p: Page, q: [f32], z: f32) {
+    for i in 0..q.len() / 6 { p.stroke(q[i * 6], q[i * 6 + 1], q[i * 6 + 2], q[i * 6 + 3], q[i * 6 + 4], q[i * 6 + 5], .Mail, z) }
+}
+
+/// The bolt, from the scepter to `(tx, ty)`. `t` runs 0 to 1 while it flies, then fades past 1.
+pub fn bolt(mut p: Page, tx: f32, ty: f32, t: f32, wide: f32, seed: u64) {
+    let sx: f32 = 81.0
+    let sy: f32 = 21.0
+    let k = world.clamp01(t)
+    let ex = sx + (tx - sx) * k
+    let ey = sy + (ty - sy) * k
+    let l = std.f32.max(std.f32.sqrt((ex - sx) * (ex - sx) + (ey - sy) * (ey - sy)), 1.0)
+    let dx = (ex - sx) / l
+    let dy = (ey - sy) / l
+    let up: Vec<f32> = [sx, sy]
+    let low: Vec<f32> = []
+    let n: u64 = 14
+    for i in 1..n + 1 {
+        let u = i.to_f32() / n.to_f32()
+        let half = wide * u * k
+        let j = rough(seed + i * 3) * 0.35
+        let jj = rough(seed + i * 5 + 1) * 0.35
+        // stair-stepped, the way the pitch draws it
+        let a = u - 1.0 / n.to_f32()
+        up.push(sx + (ex - sx) * a + dy * half * (1.0 + j)); up.push(sy + (ey - sy) * a + dx * half * (-1.0 - j))
+        up.push(sx + (ex - sx) * u + dy * half * (1.0 + j)); up.push(sy + (ey - sy) * u + dx * half * (-1.0 - j))
+        low.push(sy + (ey - sy) * a + dx * half * (1.0 + jj)); low.push(sx + (ex - sx) * a - dy * half * (1.0 + jj))
+        low.push(sy + (ey - sy) * u + dx * half * (1.0 + jj)); low.push(sx + (ex - sx) * u - dy * half * (1.0 + jj))
+    }
+    for i in 0..low.len() / 2 {
+        let q = low.len() - 1 - i * 2
+        up.push(low[q])
+        up.push(low[q - 1])
+    }
+    p.poly(up, .White, Deep { a: 0.0, b: 0.0, c: 1.0 / 6.9 })
+    for i in 0..18u64 {
+        let u = 0.25 + 0.7 * (rough(seed + i * 7) * 0.5 + 0.5)
+        let v = rough(seed + i * 11) * 0.8 * wide * u * k
+        let bx = sx + (ex - sx) * u - dy * v
+        let by = sy + (ey - sy) * u + dx * v
+        p.line(bx, by, bx + dx * 13.0 - dy * v * 0.25, by + dy * 13.0 + dx * v * 0.25, .Cyan, 6.85, 6.85)
+    }
+}
+@overflow(wrap)
+fn rough(k: u64) -> f32 {
+    let x = (k * 2654435761 + 1013904223) & 0xffffffff
+    x = ((x ^ (x >> 15)) * 2246822519) & 0xffffffff
+    ((x ^ (x >> 13)) & 0xffff).to_f32() / 32767.5 - 1.0
+}
+
+/// The apprentice, preserved. `cx` is the middle of the block, `foot` its bottom edge.
+pub fn frozen(mut p: Page, cx: f32, foot: f32, z: f32, pose: Pose) {
+    let w: f32 = 26.0
+    let h: f32 = 60.0
+    let top = foot - h
+    let q = z - 0.3
+    p.poly([cx - w, top, cx - w + 12.0, top - 6.0, cx + w + 12.0, top - 6.0, cx + w + 12.0, foot - 8.0, cx + w, foot, cx - w, foot], .White, at(q))
+    hero(mut p, Hero { x: cx - 1.0, y: foot - 3.0, tall: 51.0, z: q - 0.02, pose, step: 9.0, flare: 0.5 })
+    // cross-hatching over everything: he is inside
+    let i: f32 = -60.0
+    while i < 60.0 {
+        clipped(mut p, cx - w, top, cx + w, foot, cx - w + i, top, cx - w + i + h * 0.62, foot, q - 0.04)
+        clipped(mut p, cx - w, top, cx + w, foot, cx + w - i, top, cx + w - i - h * 0.62, foot, q - 0.04)
+        i += 7.0
+    }
+    p.path([cx - w, top, cx + w, top, cx + w, foot, cx - w, foot], .Cyan, q - 0.05, true)
+    p.path([cx - w, top, cx - w + 12.0, top - 6.0, cx + w + 12.0, top - 6.0, cx + w + 12.0, foot - 8.0, cx + w, foot], .Cyan, q - 0.05, false)
+    p.line(cx + w, top, cx + w + 12.0, top - 6.0, .Cyan, q - 0.05, q - 0.05)
+    for k in 0..7u64 { p.line(cx + w + 1.0, top + 6.0 + k.to_f32() * 8.0, cx + w + 12.0, top - 1.0 + k.to_f32() * 8.0, .Cyan, q - 0.05, q - 0.05) }
+}
+fn clipped(mut p: Page, x0: f32, y0: f32, x1: f32, y1: f32, ax: f32, ay: f32, bx: f32, by: f32, z: f32) {
+    let n: u64 = 80
+    for i in 0..n {
+        let t = i.to_f32() / n.to_f32()
+        let x = ax + (bx - ax) * t
+        let y = ay + (by - ay) * t
+        if x <= x0 || x >= x1 || y <= y0 || y >= y1 { continue }
+        p.dot(x.to_i64(), y.to_i64(), CYAN, 1.0 / z)
+    }
+}

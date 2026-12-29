@@ -1,0 +1,127 @@
+/// The terminal: a grid of characters around the picture. The page draws it with the player's own monospace font,
+/// exactly as a terminal emulator would.
+namespace app
+
+pub const CLEAR: u32 = 0
+/// Nothing is ever written in no colour at all, so the studio's red has that place. One word in the game is written in it.
+pub const BLOOD: u32 = 0
+pub const AQUA: u32 = 1
+pub const ROSE: u32 = 2
+pub const PALE: u32 = 3
+pub const GREY: u32 = 4
+pub const DARK: u32 = 5
+pub const DEEP: u32 = 6
+pub const DUSK: u32 = 7
+
+pub struct Link { pub row: u64, pub from: u64, pub to: u64, pub cmd: str }
+
+pub struct Tty {
+    pub cols: u64 = 0
+    pub rows: u64 = 0
+    /// Picture cells to one text cell. 1 on a real screen, more on a phone.
+    pub scale: u64 = 1
+    pub cells: Vec<u32> = []
+    pub links: Vec<Link> = []
+    /// Where the picture sits, in text cells.
+    pub px: u64 = 0
+    pub py: u64 = 0
+    pub pw: u64 = 0
+    pub ph: u64 = 0
+    pub side: bool = false
+}
+
+pub fn Tty.size(mut t: Tty, cols: u64, rows: u64, scale: u64) {
+    t.cols = cols
+    t.rows = rows
+    t.scale = std.num.max(scale, 1)
+    t.cells = Vec.filled<u32>(cols * rows, 0)
+    t.pw = (tui.COLS + t.scale - 1) / t.scale
+    t.ph = (tui.ROWS + t.scale - 1) / t.scale
+    t.side = cols >= t.pw + 2 + 33
+    let all = t.pw + 2 + (if t.side { 33u64 } else { 0u64 })
+    t.px = (if cols > all { (cols - all) / 2 } else { 0u64 }) + 1
+    let tall = t.ph + 2 + 9
+    t.py = (if rows > tall { (rows - tall) / 2 } else { 0u64 }) + 1
+}
+
+/// The layout alone, free to keep while the cells are written.
+@derive(Copy)
+pub struct Shape { pub cols: u64, pub rows: u64, pub scale: u64, pub px: u64, pub py: u64, pub pw: u64, pub ph: u64, pub side: bool }
+pub fn Tty.shape(t: Tty) -> Shape { Shape { cols: t.cols, rows: t.rows, scale: t.scale, px: t.px, py: t.py, pw: t.pw, ph: t.ph, side: t.side } }
+
+pub fn Tty.blank(mut t: Tty) {
+    for i in 0..t.cells.len() { t.cells[i] = 0 }
+    t.links.clear()
+}
+
+pub fn cell(ch: u32, fg: u32, bg: u32) -> u32 { ch | (fg << 21) | (bg << 24) }
+
+pub fn Tty.put(mut t: Tty, row: u64, col: u64, ch: u32, fg: u32, bg: u32) {
+    if row >= t.rows || col >= t.cols { return }
+    t.cells[row * t.cols + col] = cell(ch, fg, bg)
+}
+
+/// Writes text and answers the column after it.
+pub fn Tty.text(mut t: Tty, row: u64, col: u64, s: str, fg: u32, bg: u32) -> u64 {
+    let x = col
+    for c in std.text.chars(s) { t.put(row, x, c, fg, bg); x += 1 }
+    x
+}
+
+pub fn Tty.fill(mut t: Tty, row: u64, from: u64, to: u64, ch: u32, fg: u32, bg: u32) { for c in from..to { t.put(row, c, ch, fg, bg) } }
+
+pub fn Tty.box(mut t: Tty, top: u64, left: u64, bottom: u64, right: u64, title: str, fg: u32) {
+    t.fill(top, left + 1, right, 0x2500, fg, CLEAR)
+    t.fill(bottom, left + 1, right, 0x2500, fg, CLEAR)
+    for r in top + 1..bottom { t.put(r, left, 0x2502, fg, CLEAR); t.put(r, right, 0x2502, fg, CLEAR) }
+    t.put(top, left, 0x250c, fg, CLEAR)
+    t.put(top, right, 0x2510, fg, CLEAR)
+    t.put(bottom, left, 0x2514, fg, CLEAR)
+    t.put(bottom, right, 0x2518, fg, CLEAR)
+    if title != "" {
+        t.put(top, left + 2, 0x20, fg, CLEAR)
+        let e = t.text(top, left + 3, title, PALE, CLEAR)
+        t.put(top, e, 0x20, fg, CLEAR)
+    }
+}
+
+/// Breaks text into lines no wider than `wide`.
+pub fn wrap(s: str, wide: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    for w in std.text.split_whitespace(s) {
+        if line.len() > 0 && std.text.char_count(line) + 1 + std.text.char_count(w) > wide {
+            // a question mark that stands apart is not left to stand alone
+            let kept = ""
+            if w == "?" { let k: u64 = 0; let i: u64 = 0; for b in std.bytes.of_str(line) { if b == 0x20 { k = i }; i += 1 }; if k > 0 { kept = line[k + 1..].clone(); line = line[..k].clone() } }
+            lines.push(line.clone())
+            line = kept
+        }
+        if line.len() > 0 { line.push(" ") }
+        line.push(w)
+    }
+    if line.len() > 0 { lines.push(line) }
+    lines
+}
+
+/// Characters a dying cell flickers through.
+const NOISE: str = "#%&*+=<>/\\|:;~^$@!?01"
+/// How the text comes and goes in the shift: each cell scrambles, then lets go. `k` runs 0 to 1.
+@overflow(wrap)
+pub fn Tty.shed(mut t: Tty, k: f32, tick: u64, hx: u64, hy: u64) {
+    if k <= 0.0 { return }
+    for r in 0..t.rows { for c in 0..t.cols {
+        let i = r * t.cols + c
+        let v = t.cells[i]
+        if v == 0 { continue }
+        let dx = c.to_f32() - hx.to_f32()
+        let dy = (r.to_f32() - hy.to_f32()) * 2.2
+        let away = std.f32.sqrt(dx * dx + dy * dy) / 130.0
+        let at = std.f32.min(away * 0.60, 0.58) + 0.28 * real.hash(i * 7)
+        if k > at + 0.12 { t.cells[i] = 0; continue }
+        if k > at - 0.06 {
+            let n = NOISE.byte(((real.hash(i + tick * 31) * 20.99).to_u64()) % NOISE.len())
+            t.cells[i] = cell(n.to_u32(), if real.hash(i + tick) > 0.5 { AQUA } else { ROSE }, CLEAR)
+        }
+    } }
+}

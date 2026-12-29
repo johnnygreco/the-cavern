@@ -1,0 +1,158 @@
+/// The moment the terminal comes apart. Every lit dot of the picture is a cube standing at its true distance;
+/// from the painter's eye that looks exactly like the flat picture, until the eye begins to move.
+namespace shift
+
+pub const INKS: [u32; 4] = [0xff0a0606, 0xffe2e226, 0xffe25cde, 0xffe6e6ec]
+
+pub struct Cubes { near: Vec<f32> = [] }
+
+@inline
+@overflow(wrap)
+fn noise(k: u64) -> f32 {
+    let x = (k * 2654435761 + 1013904223) & 0xffffffff
+    x = ((x ^ (x >> 15)) * 2246822519) & 0xffffffff
+    ((x ^ (x >> 13)) & 0xffff).to_f32() / 65535.0
+}
+
+@inline
+@overflow(wrap)
+fn dim(c: u32, k: u32) -> u32 {
+    let lo = ((c & 0x00ff00ff) * k) >> 8
+    let hi = ((c >> 8) & 0xff) * k
+    0xff000000 | (lo & 0x00ff00ff) | (hi & 0x0000ff00)
+}
+
+/// How the cubes behave: `loose` opens gaps between them and gives them sides, `burst` throws the hero's own
+/// cubes outward as the eye passes through him.
+@derive(Copy)
+pub struct Mood { loose: f32 = 0.0, burst: f32 = 0.0, head: world.P3 = world.P3 { x: 0.0, y: 1.6, z: -3.0 }, time: f32 = 0.0 }
+
+@overflow(wrap)
+pub fn Cubes.draw(mut c: Cubes, page: tui.Page, eye: pano.Camera, mood: Mood, mut out: [u32], wide: u64, high: u64) {
+    let count = wide * high
+    if c.near.len() != count { c.near = Vec.filled<f32>(count, 0.0) }
+    for i in 0..count { c.near[i] = 0.0; out[i] = 0xff0a0606 }
+    let gap = 1.0 - 0.22 * mood.loose
+    let kx = 1.0 / world.FOCAL
+    let ky = world.ASPECT / world.FOCAL
+    let w1 = wide.to_f32()
+    let h1 = high.to_f32()
+    for y in 0..130u64 {
+        for x in 0..317u64 {
+            let i = y * tui.WIDE + x
+            let ink = page.dots[i]
+            if ink == 0 { continue }
+            let n = page.near[i]
+            let z = if n > 0.012 { 1.0 / n } else { 80.0 }
+            let p = world.p3((x.to_f32() + 0.5 - world.CENTER_X) * kx * z, world.EYE_Y - (y.to_f32() + 0.5 - world.CENTER_Y) * ky * z, 0.0 - z)
+            let size = z * kx
+            let r = noise(i)
+            if mood.loose > 0.0 {
+                // a slow swell runs through them, so they read as many things and not one
+                let s = mood.loose * size * 0.9
+                p.y += s * std.f32.sin(mood.time * 3.0 + r * 6.2832)
+                p.x += s * std.f32.cos(mood.time * 2.3 + r * 9.0)
+            }
+            if mood.burst > 0.0 && page.who[i] == 1 {
+                let d = world.P3.sub(p, mood.head)
+                let k = mood.burst * (1.0 + r * 3.0)
+                p = world.p3(p.x + d.x * k + (r - 0.5) * mood.burst * 0.8, p.y + d.y * k + mood.burst * 0.3 * (noise(i + 7) - 0.4), p.z + d.z * k - (noise(i + 3) - 0.5) * mood.burst)
+            }
+            let d = world.P3.sub(p, eye.at)
+            let f = world.P3.dot(d, eye.ahead)
+            if f < 0.10 { continue }
+            let inv = 1.0 / f
+            if inv > 9.0 { continue }
+            let sx = eye.cx + world.P3.dot(d, eye.right) * inv / eye.sx
+            let sy = eye.cy - world.P3.dot(d, eye.up) * inv / eye.sy
+            // whatever is about to touch the eye shrinks out of its way
+            let shy = world.mix(1.0, world.smooth(0.30, 1.30, f), mood.loose)
+            let hw = std.f32.min(size * gap * inv / eye.sx * 0.5, 44.0) * shy
+            let hh = std.f32.min(size * world.ASPECT * gap * inv / eye.sy * 0.5, 52.0) * shy
+            if shy < 0.5 && hw < 0.4 { continue }
+            if sx + hw < 0.0 || sy + hh < 0.0 || sx - hw >= w1 || sy - hh >= h1 { continue }
+            let fog = 256.0 * world.mix(1.0, std.f32.max(1.0 - f * 0.022, 0.35), mood.loose)
+            let face = dim(INKS[ink.to_u64()], fog.to_u32())
+            if mood.loose > 0.02 && hw > 1.3 {
+                // the far side of the cube, nearer the vanishing point
+                let back = f / (f + size * 1.4 * mood.loose)
+                c.slab(eye.cx + (sx - eye.cx) * back, eye.cy + (sy - eye.cy) * back, hw * back, hh * back, inv * back, dim(INKS[ink.to_u64()], (fog * 0.42).to_u32()), mut out, wide, high)
+            }
+            c.slab(sx, sy, hw, hh, inv, face, mut out, wide, high)
+        }
+    }
+}
+
+@inline
+@overflow(wrap)
+fn Cubes.slab(mut c: Cubes, sx: f32, sy: f32, hw: f32, hh: f32, near: f32, ink: u32, mut out: [u32], wide: u64, high: u64) {
+    let x0 = std.f32.max(sx - hw + 0.5, 0.0).to_u64()
+    let y0 = std.f32.max(sy - hh + 0.5, 0.0).to_u64()
+    let x1 = std.num.min(std.f32.max(sx + hw + 0.5, 0.0).to_u64(), wide)
+    let y1 = std.num.min(std.f32.max(sy + hh + 0.5, 0.0).to_u64(), high)
+    let xe = if x1 > x0 { x1 } else { std.num.min(x0 + 1, wide) }
+    let ye = if y1 > y0 { y1 } else { std.num.min(y0 + 1, high) }
+    for y in y0..ye {
+        let row = y * wide
+        for x in x0..xe {
+            if near > c.near[row + x] { c.near[row + x] = near; out[row + x] = ink }
+        }
+    }
+}
+
+/// The nearest of the four colours, mixed the way the picture mixes them.
+@inline
+@overflow(wrap)
+fn quantize(c: u32, x: u64, y: u64) -> u32 {
+    let r = c & 255
+    let g = (c >> 8) & 255
+    let b = (c >> 16) & 255
+    let l = r * 2 + g * 5 + b
+    let level: [u32; 4] = [60, 420, 620, 260]
+    let t = level[(y & 1) * 2 + (x & 1)]
+    let warm = r > g + 14 && r * 10 > b * 8
+    // dark, colour, white
+    if l > 980 + (t >> 1) { return INKS[3] }
+    if l > t { return if warm { INKS[2] } else { INKS[1] } }
+    INKS[0]
+}
+
+/// Lays reality over the cubes. It spreads from the eye: first the world drawn in terminal dots, then the world.
+/// `reach` is how far it has got, in metres.
+@overflow(wrap)
+pub fn wave(real: [u32], far: [f32], reach: f32, tick: u64, mut out: [u32], wide: u64, high: u64) {
+    let cell: u64 = 3
+    let band = 0.55 + reach * 0.42
+    for by in 0..(high + cell - 1) / cell {
+        let y0 = by * cell
+        let y1 = std.num.min(y0 + cell, high)
+        let ym = std.num.min(y0 + 1, high - 1)
+        for bx in 0..(wide + cell - 1) / cell {
+            let x0 = bx * cell
+            let x1 = std.num.min(x0 + cell, wide)
+            let m = ym * wide + std.num.min(x0 + 1, wide - 1)
+            let r = noise(by * 4099 + bx)
+            let q = (reach - std.f32.min(far[m], 40.0) * (0.82 + 0.36 * r)) / band
+            if q <= 0.0 { continue }
+            if q >= 1.7 {
+                for y in y0..y1 { for x in x0..x1 { out[y * wide + x] = real[y * wide + x] } }
+                continue
+            }
+            if q < 1.0 {
+                let hot = q < 0.10 + 0.10 * noise(by * 911 + bx * 7 + tick)
+                let c = if hot { if r > 0.5 { INKS[3] } else { INKS[2] } } else { quantize(real[m], bx, by) }
+                for y in y0..y1 { for x in x0..x1 { out[y * wide + x] = c } }
+                continue
+            }
+            // settling: the last of the terminal's light drains out of it
+            let k = ((1.7 - q) * 1.4286 * 150.0).to_u32()
+            let tint = quantize(real[m], bx, by)
+            for y in y0..y1 { for x in x0..x1 {
+                let c = real[y * wide + x]
+                let lo = ((c & 0x00ff00ff) * (256 - k) + (tint & 0x00ff00ff) * k) >> 8
+                let hi = ((c >> 8) & 0xff) * (256 - k) + ((tint >> 8) & 0xff) * k
+                out[y * wide + x] = 0xff000000 | (lo & 0x00ff00ff) | (hi & 0x0000ff00)
+            } }
+        }
+    }
+}

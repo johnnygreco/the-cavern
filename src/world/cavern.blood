@@ -1,0 +1,94 @@
+/// The cavern of the Evil Wizard, traced from the pitch.
+namespace world
+
+pub const CAVERN_SPIKES: [Spike; 38] = [
+    // bare outlines, far behind everything
+    sp(.Line, 17.0, 24.0, 30.0, 32.0, 5.0, 37.0, 36.0)
+    sp(.Line, 15.0, 45.0, 59.0, 51.0, 48.0, 54.0, 62.0)
+    sp(.Line, 15.0, 109.0, 68.0, 115.0, 53.0, 120.0, 66.0)
+    sp(.Line, 18.0, 145.0, 33.0, 150.0, 7.0, 157.0, 37.0)
+    sp(.Line, 19.0, 167.0, 36.0, 168.5, 15.5, 181.0, 36.0)
+    sp(.Line, 20.0, 198.0, 34.0, 205.0, 4.5, 212.6, 31.0)
+    sp(.Line, 21.0, 227.6, 19.0, 235.5, 7.0, 244.0, 22.4)
+    sp(.Line, 22.0, 262.0, 18.7, 264.0, 4.5, 274.0, 23.0)
+    sp(.Line, 22.0, 282.0, 14.6, 284.5, 3.5, 290.0, 14.6)
+    sp(.Line, 22.0, 300.0, 11.5, 303.0, 4.0, 305.7, 13.5)
+    // the teal spires
+    sp(.Far, 13.0, 4.0, 108.0, 18.0, 10.5, 30.0, 79.0)
+    sp(.Far, 12.0, 32.0, 79.0, 41.0, 26.0, 46.0, 78.0)
+    sp(.Far, 11.0, 48.0, 78.0, 60.0, 48.0, 65.0, 83.0)
+    sp(.Far, 14.0, 114.0, 90.0, 138.0, 16.0, 159.0, 76.0)
+    sp(.Far, 14.5, 158.0, 77.0, 158.5, 22.0, 180.0, 68.0)
+    sp(.Far, 15.0, 179.5, 68.0, 184.5, 8.0, 206.0, 55.0)
+    sp(.Far, 16.0, 206.0, 55.0, 221.5, 9.0, 236.4, 39.0)
+    sp(.Far, 17.0, 236.4, 39.0, 253.0, 5.0, 272.0, 35.4)
+    sp(.Far, 18.0, 272.0, 35.4, 278.5, 7.0, 284.0, 32.0)
+    sp(.Far, 18.5, 284.0, 32.0, 295.0, 5.0, 300.7, 20.0)
+    sp(.Far, 19.0, 300.7, 20.0, 311.0, 4.0, 316.0, 28.0)
+    // pale ridges along the wall and the high side of the path
+    sp(.Pale, 7.6, 1.0, 114.0, 13.5, 77.0, 20.0, 108.0)
+    sp(.Pale, 7.8, 20.0, 108.0, 32.0, 93.0, 38.0, 101.0)
+    sp(.Pale, 7.8, 38.0, 100.0, 44.5, 92.0, 55.0, 110.0)
+    sp(.Pale, 8.4, 117.0, 104.0, 123.5, 77.0, 131.0, 103.0)
+    sp(.Pale, 8.8, 131.0, 103.0, 144.5, 60.0, 161.0, 96.0)
+    sp(.Pale, 10.4, 169.5, 87.0, 177.0, 77.6, 184.0, 84.0)
+    sp(.Pale, 11.6, 184.0, 80.0, 186.0, 46.0, 210.0, 73.0)
+    sp(.Pale, 12.4, 211.0, 75.0, 223.5, 48.0, 234.0, 69.0)
+    sp(.Pale, 14.0, 241.0, 60.0, 245.5, 38.0, 268.0, 52.0)
+    sp(.Pale, 15.6, 268.0, 52.0, 281.5, 36.5, 288.0, 46.0)
+    // near ice under the path, then the dark at your feet
+    sp(.Near, 5.6, 190.0, 131.0, 204.5, 113.0, 220.0, 127.0)
+    sp(.Near, 6.4, 216.0, 127.0, 232.0, 101.0, 252.0, 113.0)
+    sp(.Near, 7.4, 251.0, 111.0, 258.5, 80.5, 276.0, 98.0)
+    sp(.Near, 8.6, 275.7, 97.0, 276.5, 79.0, 288.0, 84.0)
+    sp(.Near, 9.6, 287.6, 83.0, 292.0, 64.0, 308.0, 76.0)
+    sp(.Dark, 4.2, 283.0, 124.0, 300.7, 95.0, 310.0, 121.0)
+    sp(.Dark, 4.0, 309.0, 122.0, 316.4, 100.5, 324.0, 124.0)
+]
+
+/// The ice pillar and the thing that floats over it.
+pub const PILLAR: P3 = P3 { x: -1.84, y: -0.46, z: -7.2 }
+pub const PILLAR_TOP: f32 = 1.36
+
+/// Two spires that broke off short, on the way from the door to the pillar: thick enough to hide behind. Where they stand, and
+/// how wide they are and how high they reach. They fall within the outlines of the ridge in the picture.
+pub const STUMPS: [(P3, f32, f32); 2] = [
+    (P3 { x: 1.80, y: 0.70, z: -11.88 }, 0.80, 2.98)
+    (P3 { x: 1.46, y: 0.35, z: -9.50 }, 0.68, 2.50)
+]
+/// Where the six lie: feet and head.
+pub const LAID: [(P3, P3); 6] = [
+    (P3 { x: 0.98, y: 0.0, z: -8.9 }, P3 { x: -0.36, y: 0.0, z: -8.74 }), (P3 { x: 3.55, y: 0.0, z: -12.4 }, P3 { x: 4.80, y: 0.0, z: -12.52 }), (P3 { x: 0.72, y: 0.0, z: -5.75 }, P3 { x: 1.90, y: 0.0, z: -6.10 })
+    (P3 { x: 2.55, y: 0.0, z: -8.05 }, P3 { x: 3.02, y: 0.0, z: -9.10 }), (P3 { x: 4.35, y: 0.0, z: -10.9 }, P3 { x: 4.73, y: 0.0, z: -12.0 }), (P3 { x: 7.0, y: 0.0, z: -15.2 }, P3 { x: 8.24, y: 0.0, z: -15.14 })
+]
+
+/// The crack in the floor at the foot of the pillar, right through to the furnace: half its width less how far something is from
+/// the middle of it. More than nothing inside.
+pub const CLEFT: P3 = P3 { x: -0.36, y: -0.40, z: -7.25 }
+pub fn cleft(x: f32, z: f32) -> f32 {
+    let t = z - CLEFT.z
+    let mid = CLEFT.x - 0.16 * t + 0.07 * std.f32.sin(t * 4.1 + 0.6) + 0.035 * std.f32.sin(t * 11.0)
+    0.075 * smooth(1.05, 0.30, std.f32.abs(t)) + 0.018 * std.f32.sin(t * 7.0) - std.f32.abs(x - mid) - 0.02
+}
+
+/// Signed distance along and across the path, in metres. Along grows toward the door.
+pub fn cavern_path(x: f32, z: f32) -> (f32, f32) {
+    let dx = x - 0.39
+    let dz = 0.0 - z - 7.4
+    ((dx * 8.2 + dz * 9.4) / 12.474, (dx * 9.4 - dz * 8.2) / 12.474)
+}
+
+/// Height of the cavern floor. The path is a ledge that climbs from the pillar's basin to the door.
+pub fn cavern_ground(x: f32, z: f32) -> f32 {
+    let (s, c) = cavern_path(x, z)
+    let ramp = s * 0.2165
+    let basin = -0.46
+    // smooth maximum of basin and ramp, capped at the door's landing
+    let k: f32 = 0.35
+    let d = ramp - basin
+    let soft = basin + 0.5 * (d + std.f32.sqrt(d * d + k * k))
+    let path = std.f32.min(soft, 2.72 + (s - 12.4) * 0.02)
+    // below the path the ledge falls into the dark
+    let fall = smooth(1.7, 4.6, c) * smooth(1.5, 5.0, s) * 4.5
+    path - fall
+}

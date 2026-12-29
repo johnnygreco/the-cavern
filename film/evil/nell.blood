@@ -1,0 +1,203 @@
+/// The people at the front door: Nell, come home in her sheepskin with a lantern, and the ice dwarfs she went up with.
+namespace bloodshot.evil
+
+/// Feet at the origin, facing +Z. `part`: 0 coat, scarf, boots and the arm with the lantern; 1 her head, about her neck;
+/// 2 her other arm, about its shoulder.
+@derive(Copy)
+pub struct Nell { pub part: u32 }
+
+@derive(Copy)
+struct NellParts { coat: f32, fleece: f32, scarf: f32, boot: f32, mitt: f32, skin: f32, hair: f32, cap: f32, bobble: f32 }
+
+/// Where her neck and that shoulder are, and where the lantern hangs.
+const NECK: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 1.34, z: 0.0 }
+const SHOULDER: bloodshot.V3 = bloodshot.V3 { x: 0.175, y: 1.185, z: 0.0 }
+const HOLD: bloodshot.V3 = bloodshot.V3 { x: -0.265, y: 1.150, z: 0.335 }
+
+priv fn none() -> NellParts { NellParts { coat: 9.0, fleece: 9.0, scarf: 9.0, boot: 9.0, mitt: 9.0, skin: 9.0, hair: 9.0, cap: 9.0, bobble: 9.0 } }
+/// The curl of a fleece.
+priv fn fleecy(p: bloodshot.V3) -> f32 { std.f32.sin(p.x * 170.0 + std.f32.sin(p.y * 90.0) * 1.4) * std.f32.sin(p.y * 160.0 + std.f32.sin(p.z * 80.0) * 1.4) * std.f32.sin(p.z * 165.0) * 0.005 }
+
+priv fn nell_body(p: bloodshot.V3) -> NellParts {
+    let n = bloodshot.Noise { seed: 91u32 }
+    let s = none()
+    let folds = std.f32.sin(p.x * 26.0 + p.y * 7.0 + n.fbm3(p.x * 5.0, p.y * 3.0, p.z * 5.0, 2u32) * 7.0) * 0.006
+    let flat = v(p.x, p.y, p.z * 1.22)
+    let coat = smin(egg(p, v(0.0, 1.080, 0.0), v(0.178, 0.215, 0.130)), limb(p, v(-0.115, 1.195, 0.0), v(0.115, 1.195, 0.0), 0.078, 0.078), 0.07)
+    let skirt = limb(flat, v(0.0, 0.92, 0.0), v(0.0, 0.44, 0.0), 0.158, 0.232)
+    coat = smin(coat, skirt, 0.07)
+    // she holds the lantern up in front of her
+    let sh = v(-0.172, 1.185, 0.0)
+    let el = v(-0.268, 0.985, 0.075)
+    let wr = v(-0.262, 1.095, 0.268)
+    coat = smin(coat, limb(p, sh, el, 0.070, 0.060), 0.04)
+    coat = smin(coat, limb(p, el, wr, 0.060, 0.050), 0.03)
+    let hem = 0.50 - p.y
+    s.coat = std.f32.max(coat + folds, hem)
+    let band = std.f32.max(std.f32.abs(p.y - 0.520) - 0.034, skirt - 0.020)
+    let front = std.f32.max(std.f32.max(std.f32.abs(p.x) - 0.026, coat - 0.016), 0.02 - p.z)
+    front = std.f32.max(front, std.f32.max(p.y - 1.26, 0.50 - p.y))
+    let cuff = limb(p, wr.lerp(el, 0.10), wr.lerp(el, 0.26), 0.064, 0.066)
+    s.fleece = std.f32.min(std.f32.min(band, front), cuff) + fleecy(p)
+    // twice round the neck, one end left hanging
+    let ribs = std.f32.sin(std.f32.atan2(p.x, p.z) * 46.0) * 0.0025
+    let ring = std.f32.sqrt(p.x * p.x + (p.z - 0.008) * (p.z - 0.008) * 0.86) - 0.082
+    let dy = p.y - 1.305 - p.z * 0.10
+    let low = std.f32.sqrt(ring * ring + dy * dy) - 0.046
+    let dy2 = p.y - 1.352 + p.x * 0.10
+    let high = std.f32.sqrt((ring + 0.010) * (ring + 0.010) + dy2 * dy2) - 0.034
+    let end = limb(p, v(0.062, 1.285, 0.118), v(0.092, 0.985, 0.158), 0.034, 0.040)
+    end = std.f32.max(end, std.f32.abs(p.z - 0.112 - (1.285 - p.y) * 0.15) - 0.020) + std.f32.sin(p.y * 190.0) * 0.0018
+    s.scarf = std.f32.min(smin(low, high, 0.010) + ribs, end)
+    let boot = std.f32.min(limb(p, v(-0.088, 0.54, 0.0), v(-0.095, 0.11, 0.0), 0.072, 0.066), limb(p, v(0.088, 0.54, 0.0), v(0.095, 0.11, 0.0), 0.072, 0.066))
+    let foot = std.f32.min(limb(p, v(-0.095, 0.062, 0.0), v(-0.112, 0.052, 0.128), 0.066, 0.056), limb(p, v(0.095, 0.062, 0.0), v(0.112, 0.052, 0.128), 0.066, 0.056))
+    s.boot = smin(boot, foot, 0.04)
+    s.mitt = smin(egg(p, HOLD.add(v(0.0, -0.022, -0.012)), v(0.043, 0.046, 0.052)), limb(p, HOLD.add(v(0.030, -0.020, -0.030)), HOLD.add(v(0.034, 0.014, 0.014)), 0.018, 0.015), 0.015)
+    s
+}
+
+priv fn nell_head(p: bloodshot.V3) -> NellParts {
+    let s = none()
+    let n = bloodshot.Noise { seed: 93u32 }
+    let skull = egg(p, v(0.0, 0.128, 0.004), v(0.090, 0.112, 0.097))
+    let face = smin(skull, egg(p, v(0.0, 0.074, 0.022), v(0.066, 0.066, 0.072)), 0.05)
+    for i in 0..2u64 {
+        let k = i.to_f32() * 2.0 - 1.0
+        face = smin(face, egg(p, v(0.041 * k, 0.090, 0.070), v(0.027, 0.023, 0.021)), 0.025)
+        // her eyes are set in a little
+        face = std.f32.max(face, 0.0 - ball(p, 0.034 * k, 0.123, 0.116, 0.0215))
+    }
+    face = smin(face, egg(p, v(0.0, 0.106, 0.104), v(0.0135, 0.0150, 0.0185)), 0.018)
+    face = smin(face, limb(p, v(0.0, 0.140, 0.092), v(0.0, 0.110, 0.104), 0.008, 0.011), 0.014)
+    face = smin(face, limb(p, v(0.0, 0.02, 0.0), v(0.0, -0.05, 0.0), 0.046, 0.050), 0.03)
+    s.skin = face
+    let knit = std.f32.sin(std.f32.atan2(p.x, p.z) * 40.0) * std.f32.sin(p.y * 260.0) * 0.0018
+    let up = p.y - 0.166 - p.z * 0.16
+    let crown = std.f32.max(egg(p, v(0.0, 0.176, -0.012), v(0.106, 0.124, 0.112)), 0.0 - up)
+    let round = std.f32.sqrt(p.x * p.x + (p.z + 0.006) * (p.z + 0.006) * 0.88) - 0.0915
+    let brim = std.f32.max(std.f32.abs(up) - 0.024, std.f32.abs(round) - 0.017) + std.f32.sin(std.f32.atan2(p.x, p.z) * 44.0) * 0.0022
+    s.cap = std.f32.min(crown + knit, brim - 0.004)
+    s.bobble = ball(p, 0.0, 0.330, -0.024, 0.040) + fleecy(p) * 1.3
+    let wave = n.fbm3(p.x * 30.0, p.y * 12.0, p.z * 30.0, 2u32) * 0.004
+    let hair = 9.0f32
+    for i in 0..2u64 {
+        let k = i.to_f32() * 2.0 - 1.0
+        // a plait over each shoulder, and what the cap does not hold
+        let plait = limb(p, v(0.090 * k, 0.095, 0.022), v(0.112 * k, -0.045, 0.098), 0.024, 0.024)
+        plait = smin(plait, limb(p, v(0.112 * k, -0.045, 0.098), v(0.110 * k, -0.200, 0.132), 0.024, 0.016), 0.02)
+        plait += std.f32.abs(std.f32.sin(p.y * 74.0 + k * p.x * 40.0)) * 0.007 - 0.003
+        hair = std.f32.min(hair, plait)
+        hair = std.f32.min(hair, limb(p, v(0.010 * k, 0.156, 0.092), v(0.070 * k, 0.138, 0.060), 0.013, 0.012) + std.f32.sin(p.x * 420.0 + p.y * 200.0) * 0.0012)
+        hair = std.f32.min(hair, limb(p, v(0.074 * k, 0.140, 0.052), v(0.088 * k, 0.090, 0.028), 0.014, 0.020))
+    }
+    s.hair = hair + wave
+    s
+}
+
+priv fn nell_arm(p: bloodshot.V3) -> NellParts {
+    let s = none()
+    let el = v(0.155, -0.070, 0.055)
+    let wr = v(0.215, 0.135, 0.115)
+    let n = bloodshot.Noise { seed: 92u32 }
+    s.coat = smin(limb(p, v(0.0, 0.0, 0.0), el, 0.072, 0.061), limb(p, el, wr, 0.061, 0.051), 0.03) + std.f32.sin(p.y * 60.0 + n.fbm3(p.x * 6.0, p.y * 6.0, p.z * 6.0, 2u32) * 7.0) * 0.004
+    s.fleece = limb(p, wr.lerp(el, 0.06), wr.lerp(el, 0.24), 0.064, 0.066) + fleecy(p)
+    let palm = egg(p, wr.add(v(0.016, 0.082, 0.010)), v(0.044, 0.066, 0.026))
+    s.mitt = smin(palm, limb(p, wr.add(v(-0.018, 0.050, 0.012)), wr.add(v(-0.052, 0.098, 0.018)), 0.020, 0.016), 0.02)
+    s
+}
+
+priv fn nell_parts(part: u32, p: bloodshot.V3) -> NellParts { match part { 0u32 => nell_body(p), 1u32 => nell_head(p), _ => nell_arm(p) } }
+priv fn NellParts.least(s: NellParts) -> f32 { std.f32.min(std.f32.min(std.f32.min(s.coat, s.fleece), std.f32.min(s.scarf, s.boot)), std.f32.min(std.f32.min(s.mitt, s.skin), std.f32.min(s.hair, std.f32.min(s.cap, s.bobble)))) }
+
+impl bloodshot.SdfField for Nell {
+    fn dist(f: Nell, p: bloodshot.V3) -> f32 { nell_parts(f.part, p).least() * 0.72 }
+}
+
+pub fn Nell.paint(f: Nell, p: bloodshot.V3) -> bloodshot.Paint3D {
+    let s = nell_parts(f.part, p)
+    let d = s.least() + 0.0005
+    let tint = if s.skin <= d {
+        let c = v(0.70, 0.40, 0.28)
+        // cold cheeks and nose, eyes that are glad to see you, and a grin
+        let red = std.f32.max(std.f32.exp(0.0 - ((std.f32.abs(p.x) - 0.046) * (std.f32.abs(p.x) - 0.046) + (p.y - 0.090) * (p.y - 0.090)) * 3200.0), std.f32.exp(0.0 - (p.x * p.x + (p.y - 0.104) * (p.y - 0.104)) * 6000.0) * 0.8)
+        c = c.lerp(v(0.72, 0.20, 0.16), red * 0.65)
+        let ex = (std.f32.abs(p.x) - 0.034) / 0.0125
+        let ey = (p.y - 0.122) / 0.0150
+        if p.z > 0.05 && ex * ex + ey * ey < 1.0 { c = v(0.030, 0.018, 0.014) }
+        // the light in them is on the same side of both
+        let gx = (p.x - (if p.x > 0.0 { 0.034f32 } else { 0.0f32 - 0.034 }) + 0.0040) / 0.0042
+        let gy = (p.y - 0.1275) / 0.0045
+        if p.z > 0.05 && gx * gx + gy * gy < 1.0 { c = v(0.95, 0.90, 0.82) }
+        let bow = p.y - 0.1465 + (std.f32.abs(p.x) - 0.034) * (std.f32.abs(p.x) - 0.034) * 14.0
+        if p.z > 0.05 && std.f32.abs(bow) < 0.0034 && std.f32.abs(std.f32.abs(p.x) - 0.034) < 0.018 { c = v(0.20, 0.065, 0.02) }
+        let grin = p.y - 0.0610 - p.x * p.x * 11.0
+        if p.z > 0.04 && std.f32.abs(p.x) < 0.030 && grin > 0.0 - 0.0042 && grin < 0.0040 - p.x * p.x * 2.0 { c = v(0.24, 0.035, 0.030) }
+        c
+    }
+        else if s.hair <= d { v(0.46, 0.155, 0.045) }
+        else if s.bobble <= d { v(0.84, 0.80, 0.72) }
+        else if s.cap <= d { v(0.05, 0.36, 0.42) }
+        else if s.scarf <= d { v(0.52, 0.045, 0.26) }
+        else if s.fleece <= d { v(0.80, 0.73, 0.60) }
+        else if s.mitt <= d { v(0.05, 0.36, 0.42) }
+        else if s.boot <= d { v(0.085, 0.050, 0.032) }
+        else { v(0.33, 0.170, 0.080) }
+    bloodshot.Paint3D { tint, source: p }
+}
+
+pub struct Visit {
+    pub nell: Vec<bloodshot.MeshId>
+    pub dwarfs: Vec<bloodshot.MeshId>
+    pub eye: bloodshot.MeshId
+    pub lamp: Vec<Piece>
+    pub flame: bloodshot.V3
+}
+
+pub fn make_visit(mut g: bloodshot.Geometry3D, fine: f32) -> Visit needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let nell: Vec<bloodshot.MeshId> = []
+    let a = Nell { part: 0u32 }
+    let b = Nell { part: 1u32 }
+    let c = Nell { part: 2u32 }
+    nell.push(dress(mut g, move sculpt_steep<Nell>(a, v(-0.40, -0.05, -0.30), v(0.32, 1.44, 0.44), 0.0040 / fine, 2.0)?, { p => a.paint(p) })?)
+    nell.push(dress(mut g, move sculpt_steep<Nell>(b, v(-0.17, -0.26, -0.16), v(0.17, 0.40, 0.20), 0.0019 / fine, 2.0)?, { p => b.paint(p) })?)
+    nell.push(dress(mut g, move sculpt_steep<Nell>(c, v(-0.12, -0.18, -0.12), v(0.33, 0.34, 0.24), 0.0032 / fine, 2.0)?, { p => c.paint(p) })?)
+    let shop = open_shop()
+    let flame = lantern(mut shop, v(0.0, 0.0, 0.0))
+    Visit { nell: move nell, dwarfs: make_dwarfs(mut g, fine)?, eye: g.add(bloodshot.Mesh3D.icosphere(0.0150, 3u32)), lamp: shop.close(mut g), flame }
+}
+
+/// Where each of the dwarfs stands in the snow, which way he faces, his size, and when he stamps his feet.
+@derive(Copy)
+struct Guest { at: bloodshot.V3, yaw: f32, size: f32, pose: u64, beat: f32 }
+const CREW: [Guest; 4] = [
+    Guest { at: bloodshot.V3 { x: -3.32, y: 0.09, z: -6.72 }, yaw: 0.46, size: 1.0, pose: 1, beat: 0.0 }
+    Guest { at: bloodshot.V3 { x: -2.44, y: -0.03, z: -7.02 }, yaw: 0.16, size: 0.96, pose: 0, beat: 1.9 }
+    Guest { at: bloodshot.V3 { x: -3.52, y: 0.22, z: -7.95 }, yaw: 0.34, size: 1.04, pose: 2, beat: 3.4 }
+    Guest { at: bloodshot.V3 { x: -2.86, y: 0.02, z: -8.35 }, yaw: 0.22, size: 1.02, pose: 0, beat: 5.0 }
+]
+
+/// All of them, `t` seconds after the door began to open. `lit` puts in the lantern's own light.
+pub fn Visit.stand(w: Visit, mut s: bloodshot.Scene3D, skins: Vec<bloodshot.Material3D>, card: bloodshot.MeshId, t: f32, lit: f32) {
+    let garb = garb_of()
+    let lean = std.f32.sin(t * 1.7) * 0.010
+    let her = bloodshot.Transform3D.at(v(-2.70, -0.11, -6.32)).yaw(0.30).rotated_about(v(0.0, 0.0, 1.0), lean)
+    let wool = bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 0.82, fuzz_weight: 0.20, fuzz_color: v(0.8, 0.7, 0.6), weather: bloodshot.Weathering { mottle: 0.25, micro_bump: 0.30, scale: 30.0, ao_strength: 0.5, ao_radius: 0.03, ao_color: v(0.03, 0.015, 0.01) } }
+    let bare = bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 0.52, fuzz_weight: 0.10, fuzz_color: v(0.9, 0.7, 0.6) }
+    s.instance(w.nell[0], her, wool)
+    // she looks up as it opens, and her head goes to one side
+    let glad = world.smooth(1.0, 2.2, t)
+    s.instance(w.nell[1], her.compose(bloodshot.Transform3D.at(NECK).rotated_about(v(0.0, 0.0, 1.0), 0.13 * glad).rotated_about(v(1.0, 0.0, 0.0), 0.10 - 0.14 * glad)), bare)
+    let hail = 0.20 * std.f32.sin(t * 7.0) * world.smooth(1.2, 2.0, t) * world.smooth(5.2, 4.0, t)
+    s.instance(w.nell[2], her.compose(bloodshot.Transform3D.at(SHOULDER).rotated_about(v(0.0, 0.0, 1.0), hail - 0.05)), wool)
+    let swing = her.compose(bloodshot.Transform3D.at(HOLD).rotated_about(v(0.0, 0.0, 1.0), 0.07 * std.f32.sin(t * 2.6)).rotated_about(v(1.0, 0.0, 0.0), 0.05 * std.f32.sin(t * 2.1 + 1.0)))
+    for p in w.lamp { s.instance(p.mesh, swing, if p.skin == LAMP { bloodshot.Material3D { emission: v(15.0, 7.4, 2.4).mul(lit), shadow_group: 1u8 } } else { skins[p.skin] }) }
+    if lit > 0.0 { s.point_light(card, bloodshot.PointLight3D { position: swing.point(w.flame), intensity: v(1.10, 0.56, 0.21).mul(lit), softening2: 0.02, radius: 0.03, scatter: 0.6, ignore: 1u8 }) }
+    for c in CREW {
+        // one boot, then the other
+        let step = std.f32.sin(t * 5.2 + c.beat)
+        let hop = std.f32.max(step, 0.0) * 0.030
+        let him = bloodshot.Transform3D.at(c.at.add(v(0.0, hop, 0.0))).yaw(c.yaw).rotated_about(v(0.0, 0.0, 1.0), 0.045 * step).scaled(c.size, c.size, c.size)
+        s.instance(w.dwarfs[c.pose], him, garb)
+        for k in [0.0f32 - 1.0, 1.0] { s.instance(w.eye, him.compose(bloodshot.Transform3D.at(v(0.050 * k, 0.984, 0.158))), bloodshot.Material3D { albedo: v(0.012, 0.012, 0.016), roughness: 0.08, clearcoat: 1.0, coat_roughness: 0.03 }) }
+    }
+}

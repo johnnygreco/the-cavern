@@ -1,0 +1,1051 @@
+/// One tick of the clock, and one picture for each canvas.
+namespace app
+
+const INTO: f32 = 2.9
+const BACK: f32 = 2.1
+/// How long the pod is in the air before the film takes over.
+const TOSS: f32 = 0.30
+
+pub fn App.update(mut a: App, dt: f32) {
+    a.time += dt
+    a.tick += 1
+    a.blink += dt
+    a.repaint = std.f32.min(a.repaint + dt * 3.2, 1.0)
+    // what is written across a film is typed more slowly than what is said to him
+    a.shown += dt * (if a.film != "" { 48.0 } else { 110.0 })
+    a.act_t += dt
+    a.beat += dt
+    if a.fin >= 0.0 { a.fin += dt }
+    if a.homing >= 0.0 { a.homing += dt; if a.homing > HOMING { a.homing = -1.0 } }
+    let blow = a.act == "strike"
+    let free = a.u >= 1.0 && !a.title && a.paper == 0 && a.film == "" && a.homing < 0.0
+    let want = if free && a.game.pod && a.died < 0.0 && !blow { 1.0f32 } else { 0.0f32 }
+    a.hand.up += (want - a.hand.up) * std.f32.min(dt * 5.0, 1.0)
+    // in front of the wizard he has the sword out as well, and does not get to put it away again if he has used it
+    let drawn = if free && a.at_room == world.CAVERN && !a.game.won && (blow || a.game.stand == story.FACE && a.died < 0.0) { 1.0f32 } else { 0.0f32 }
+    a.blade += (drawn - a.blade) * std.f32.min(dt * (if drawn > 0.0 { 4.0f32 } else { 6.0f32 }), 1.0)
+    if blow && a.loose() && a.u >= 1.0 { a.lunge(dt) }
+    a.paper_up += ((if a.paper != 0 { 1.0f32 } else { 0.0f32 }) - a.paper_up) * std.f32.min(dt * 7.0, 1.0)
+    a.shake = std.f32.max(a.shake - dt * 0.9, 0.0)
+    if a.live { a.behave(dt); a.level_eyes(dt) }
+    if !a.game.over { a.told_how = false }
+    let tune = a.mood()
+    if tune != a.tune { a.tell("tune $tune"); a.tune = tune }
+    if a.film != "" {
+        a.film_t += dt
+        a.film_on += dt
+        let now = ""
+        for c in story.captions(a.film) { if a.film_t >= c.from && a.film_t < c.to { now = c.text.clone() } }
+        if now != a.caption { a.tell("cap $now"); a.caption = now; a.shown = 0.0 }
+        return
+    }
+    if a.pause > 0.0 { a.pause -= dt; if a.pause <= 0.0 { a.pause = 0.0; a.resume() } }
+    a.tally[0] = a.game.score
+    a.tally[1] = a.game.gold
+    a.tally[2] = a.game.food
+    if a.card != "" {
+        a.card_t += dt
+        a.dip = std.f32.max(a.dip - dt * 2.6, 0.0)
+        if a.card_t > a.card_long && (!a.live || a.u < 1.0 || a.has_room(a.game.room) || a.card_t > 20.0) { a.card_over() }
+        return
+    }
+    a.herald(dt)
+    if a.leaving >= 0.0 {
+        a.leaving += dt
+        if a.live {
+            // on through the way out, until the room behind it is there to be walked into
+            let v = std.f32.sqrt(a.vx * a.vx + a.vz * a.vz)
+            let door = a.at_room == world.KITCHEN && a.game.room != world.KITCHEN
+            if door {
+                // the door first, and then him
+                a.ajar = std.f32.min(a.ajar + dt / 0.62, 1.0)
+                let d = v3(-2.57 - a.pos.x, 0.0, -5.75 - a.pos.z)
+                let k = 1.5 * world.smooth(0.22, 0.6, a.leaving) / std.f32.max(d.length(), 0.3)
+                a.vx = d.x * k
+                a.vz = d.z * k
+                a.glide(dt)
+                a.walked += 1.5 * dt / 2.3 * world.smooth(0.22, 0.6, a.leaving)
+                if a.leaving < 0.05 { a.gaze = .Some(v3(-2.57, 1.42, -9.0)) }
+                a.turn(dt)
+            } else if v > 0.1 && a.loose() { let k = std.f32.max(1.0 - a.leaving * 0.8, 0.0) * dt; a.glide(k) }
+            if a.leaving > (if door { 0.95f32 } else { 0.10f32 }) && (a.has_room(a.bound) || a.bound == a.at_room || a.leaving > 12.0) { a.leaving = -1.0; a.resume() }
+            return
+        }
+        if a.gentle { if a.leaving > 0.05 { a.leaving = -1.0; a.resume() } ; return }
+        a.dip = std.f32.clamp(1.0 - a.leaving / 0.34, 0.0, a.dip)
+        // still walking as it goes dark
+        a.pos = world.p3(a.pos.x + a.vx * dt, a.pos.y, a.pos.z + a.vz * dt)
+        if a.leaving > 0.36 { a.leaving = -1.0; a.dip = 0.0; a.resume() }
+        return
+    }
+    if a.toss >= 0.0 {
+        a.toss += dt
+        a.gaze = .Some(WIZARD)
+        a.turn(dt)
+        if a.toss > TOSS { a.toss = -1.0; a.resume() }
+        return
+    }
+    // his clock runs slowly while words are being typed, and stops while the world is changing hands or has yet to arrive
+    let typing = a.line.len() > 0
+    let pace = if a.going != 0 || a.title || (a.u >= 1.0 && !a.ready()) { 0.0 } else if typing { 0.35 } else { 1.0 }
+    a.game.brisk = a.loose() && a.u > 0.5
+    a.game.tick(dt * pace)
+    if a.game.out.len() > 0 { a.drain() }
+    if a.died >= 0.0 { a.died += dt }
+    if a.bolt >= 0.0 { a.bolt += dt; if a.bolt > 1.4 { a.bolt = -1.0 } }
+    if a.crack >= 0.0 { a.crack += dt; if a.crack > 1.7 { a.crack = -1.0 } }
+    // his head, then his feet
+    if a.u >= 1.0 {
+        let q = std.f32.min(dt * 10.0, 1.0)
+        a.turn_x += (a.spin_x - a.turn_x) * q
+        a.turn_y += (a.spin_y - a.turn_y) * q
+        if a.spin_x != 0.0 || a.spin_y != 0.0 { a.gaze = .None }
+        if std.f32.abs(a.turn_x) + std.f32.abs(a.turn_y) > 0.002 { a.look_by(a.turn_x * 2.1 * dt, a.turn_y * 1.5 * dt) }
+        a.turn(dt)
+    }
+    if !a.held() && a.step(dt) {
+        if a.errand != "" { let l = a.errand.clone(); a.errand = ""; a.run(l) }
+        // and once he stands still, whatever was typed on the way
+        if a.way.len() == 0 && a.march > 90 { a.next() }
+    }
+    if a.arriving.len() > 0 && a.inside().1 < 0.8 { a.arrive() }
+    if a.paper != 0 { a.paper_t += dt; if a.paper_t > 60.0 { a.put_away() } }
+    // a question is dropped by walking away from it
+    if a.game.asked != story.Verb.None && a.way.len() == 0 && level(a.pos, a.asked_at) > 1.3 { a.game.asked = .None; a.show_pack() }
+    if a.going != 0 {
+        let hold = a.going > 0 && a.u > 0.55 && !a.ready()
+        if !hold { a.u += a.going.to_f32() * dt / (if a.going > 0 { INTO } else { BACK }) }
+        if a.u >= 1.0 { a.u = 1.0; a.going = 0; a.tell("landed 1") }
+        if a.u <= 0.0 { a.u = 0.0; a.going = 0; a.tell("landed 0") }
+    }
+    if a.ready() { a.dip = std.f32.min(a.dip + dt * 1.9, 1.0) }
+    a.notice()
+}
+
+fn App.has_room(a: App, room: u64) -> bool { room < 6 && ((a.drawn >> room.to_u32()) & 1) == 1 }
+
+/// Whether the realistic view of this spot has arrived yet.
+pub fn App.ready(a: App) -> bool {
+    if a.live { return a.has_room(a.at_room) }
+    let h = a.here()
+    if !a.has(h.pa) && !a.has(h.pb) { return false }
+    // the cavern is not the cavern without him; but if he cannot be had, go on without
+    a.at_room != world.CAVERN || a.game.won || a.best_view(a.pos) != 99 || a.time - a.room_at > 6.0
+}
+
+/// Tells the page what the eye is resting on.
+fn App.notice(mut a: App) {
+    let f = ""
+    if a.u >= 1.0 && a.way.len() == 0 && !a.busy() && a.ready() {
+        if a.paper != 0 { f = if a.paper == world.PLAN { "Nell's plan|put it away|put it away" } else { "Nell's letter|put it away|put it away" } } else {
+            let all = a.game.targets()
+            let i = a.aim(all)
+            if a.offers_letter(i) { f = "Nell's letter|read letter|read letter" } else if i >= 0 { let t = i.to_u64(); f = "${all[t].name}|${all[t].doing}|${all[t].look}" }
+        }
+    }
+    if f != a.focus { a.tell("focus $f"); a.focus = f }
+    let l = if a.typing && a.u >= 1.0 { ">${a.line}" } else { "" }
+    if l != a.told { a.tell("line $l"); a.told = l }
+}
+
+// ---- the picture --------------------------------------------------------------------------------
+
+fn App.scene(a: App) -> tui.Scene {
+    let g = a.game
+    let turning = if a.act == "gate" { world.smooth(0.0, 2.2, a.act_t) } else { 1.0 }
+    tui.Scene {
+        room: a.at_room, pod_here: !g.pod && !g.won, lit: g.won, valley: g.won, thawed: g.thawed, water: g.won
+        sword: g.wedged || (a.act == "gate" && a.act_t < 2.2), turned: if g.open { turning } else { 0.0 }, open: g.open && turning >= 1.0, plan: !g.plan, home: a.home(), wreck: a.lying()
+    }
+}
+
+/// The kettle comes to the boil when there is nobody to hear it.
+fn App.boiling(a: App) -> bool { a.game.over && !a.game.open && a.at_room == world.KITCHEN && a.film == "" && a.pause <= 0.0 }
+
+/// Steam in the drawing: specks that rise, spread and go out.
+fn App.breath(mut a: App, c: world.P3, count: u64, tall: f32, girth: f32) {
+    for i in 0..count {
+        let q = std.f32.fract(real.hash(i * 3 + 1) + a.time * (0.30 + 0.16 * real.hash(i * 5 + 2)))
+        // they thin out as they go
+        if real.hash(i * 11 + 5) < q * q { continue }
+        let x = c.x + (real.hash(i * 7 + 3) - 0.5) * girth * (0.35 + 1.3 * q) + std.f32.sin(q * 6.0 + a.time * 1.3 + i.to_f32()) * 1.6 * q
+        a.page.dot(x.to_i64(), (c.y - 3.0 - q * tall).to_i64(), if i % 3 == 0 { tui.CYAN } else { tui.WHITE }, 0.5)
+    }
+}
+
+/// What is written on the paper he is holding up, for a terminal that has to write it in letters of its own.
+pub fn App.writing(a: App) -> Vec<tui.Words> { if a.coarse && a.paper_up > 0.6 && a.folio != 0 && a.film == "" && a.card == "" && a.fin < 0.0 { tui.words_on(a.folio, a.paper_up) } else { [] } }
+
+fn App.compose(mut a: App) {
+    if a.film != "" { a.screen(); return }
+    if a.fin >= 0.0 { tui.the_end(mut a.page, a.fin, a.game.open); return }
+    // at home, what a film would have shown is told over the kitchen itself
+    if a.card != "" && !(a.game.won && a.at_room == world.KITCHEN) {
+        a.page.wipe()
+        if a.game.won { tui.going_home(mut a.page, a.card_t, a.game.open) } else if a.at_room == world.KITCHEN { tui.going_out(mut a.page, a.card_t) } else { tui.night(mut a.page, a.card_t) }
+        return
+    }
+    let s = a.scene()
+    let key = s.room | (flag(s.pod_here) << 4) | (flag(s.lit) << 5) | (flag(s.thawed) << 6) | (flag(s.sword) << 7) | (flag(s.open) << 8) | (flag(s.plan) << 9) | (flag(s.water) << 10) | (flag(s.home) << 11) | (flag(s.wreck) << 12) | ((s.turned * 24.0).to_u64() << 13)
+    if key != a.back_key { tui.backdrop(mut a.back, s); a.back_key = key }
+    a.page.take(a.back)
+    let g = a.game
+    // the wizard
+    if a.at_room == world.CAVERN && !g.won {
+        a.page.pen = 2
+        let bob = std.f32.sin(a.time * 1.9) * 1.3
+        tui.mage(mut a.page, tui.Mage { bob, glow: a.glow(), aim: g.aim(), spent: !a.title && g.duel.phase == story.Phase.Calm })
+    }
+    // the hero, dead or alive
+    a.page.pen = 1
+    a.page.shy = a.at_room == world.CAVERN
+    if a.lying() {
+        a.page.shy = false
+        tui.sprawled(mut a.page, 196.0, 115.0, 1.0, 5.6, g.pod, g.warm)
+    } else if a.died > 0.55 {
+        let p = a.stood()
+        a.page.shy = false
+        let blow = a.act == "strike"
+        tui.frozen(mut a.page, p.x - 1.0 + (if blow { tui.lunge(9.0) } else { 0.0 }), std.f32.min(p.y + 1.0, 118.0), 7.4, if blow { tui.Pose.Strike } else { tui.Pose.Duel })
+    } else {
+        let p = a.stood()
+        let moving = a.moving()
+        let face = a.at_room == world.CAVERN && g.stand == story.FACE && !moving && !g.won
+        let blow = a.act == "strike"
+        if blow {
+            p.x += tui.lunge(a.act_t)
+            p.y -= 7.0 * std.f32.sin(world.clamp01((a.act_t - 0.14) / 0.44) * std.f32.PI)
+        }
+        let pose = if blow { tui.Pose.Strike } else if moving { tui.Pose.Walk } else if face { tui.Pose.Duel } else if a.at_room == world.CAVERN && g.stand == story.COVER && !g.won { tui.Pose.Crouch } else if a.act == "knock" && a.act_t < 1.2 { tui.Pose.Knock } else { tui.Pose.Stand }
+        tui.hero(mut a.page, tui.Hero {
+            x: p.x, y: p.y, tall: p.tall, z: p.z, flip: p.flip, pose, step: if moving { a.walked * 1.9 } else { a.act_t }
+            pod: g.pod, warm: g.warm, sword: !g.wedged, flare: if a.going != 0 { world.clamp01(1.0 - std.f32.abs(a.u - 0.12) * 9.0) } else { 0.0 }
+        })
+    }
+    a.page.shy = false
+    if a.at_room == world.CAVERN && g.won { tui.meltwater(mut a.page, a.time) }
+    a.page.pen = 3
+    if a.act == "strike" && a.act_t > tui.STRUCK { a.stricken_page() }
+    if a.bolt >= 0.0 && a.bolt < 0.75 {
+        let p = if a.died >= 0.0 { a.stood() } else { Place { x: 205.0, y: 66.0, tall: 20.0, z: 11.6, flip: false } }
+        tui.bolt(mut a.page, p.x + 18.0, p.y - p.tall * 0.42, a.bolt / 0.16, if a.died >= 0.0 { 34.0 } else { 15.0 }, a.tick / 3)
+    }
+    if a.crack >= 0.0 && a.crack < 1.0 {
+        for i in 0..46u64 {
+            let r = real.hash(i * 3) * 6.2832
+            let v = 10.0 + 46.0 * real.hash(i * 5 + 1)
+            let x = 198.0 + std.f32.cos(r) * v * a.crack
+            let y = 58.0 + std.f32.sin(r) * v * a.crack * 0.7 + 40.0 * a.crack * a.crack
+            a.page.dot(x.to_i64(), y.to_i64(), if i % 3 == 0 { tui.CYAN } else { tui.WHITE }, 0.09)
+            a.page.dot(x.to_i64() + 1, y.to_i64(), if i % 3 == 0 { tui.CYAN } else { tui.WHITE }, 0.09)
+        }
+    }
+    // heat, where there is any
+    if (a.act == "refill" || a.act == "thaw") && a.act_t < 2.0 {
+        let c = if a.act == "refill" { world.project(world.CRACK) } else { world.project(world.WHEEL) }
+        for i in 0..26u64 {
+            let q = a.act_t * (0.6 + real.hash(i)) - real.hash(i * 3) * 0.6
+            if q <= 0.0 || q > 1.1 { continue }
+            a.page.dot((c.x + (real.hash(i * 7) - 0.5) * 24.0 + std.f32.sin(q * 7.0 + i.to_f32()) * 2.0).to_i64(), (c.y - q * 34.0).to_i64(), if i % 2 == 0 { tui.PINK } else { tui.WHITE }, 0.14)
+        }
+    }
+    if a.at_room == world.FURNACE {
+        a.breath(world.project(world.CRACK), 30, 34.0, 13.0)
+        tui.hatchway(mut a.page, a.gape())
+        if a.act == "feed" && a.act_t < FED {
+            // one dinner, in a cloth
+            let k = a.act_t / FED
+            let from = a.stood()
+            let to = world.project(tui.DINNERS.add(v3(0.0, 0.0, 0.30)))
+            let x = world.mix(from.x + 8.0, to.x, k)
+            let y = world.mix(from.y - from.tall * 0.55, to.y, k) - 58.0 * k * (1.0 - k)
+            a.page.disc(x, y, 5.0, 4.4, .Black, 3.0)
+            a.page.disc(x, y, 4.2, 3.6, .White, 2.9)
+            for i in 0..2u64 { let s = if i == 0 { -1.0f32 } else { 1.0f32 }; a.page.line(x, y - 2.6, x + s * 3.4, y - 6.6, .Pink, 2.8, 2.8); a.page.line(x + 1.0, y - 2.6, x + 1.0 + s * 3.4, y - 6.6, .Pink, 2.8, 2.8) }
+        }
+    }
+    if a.boiling() { a.breath(world.project(world.SPOUT), 16, 22.0, 4.0) }
+    // knocks run up the pipe where they can be seen
+    if (a.at_room == world.KITCHEN || a.at_room == world.TUNNEL) && a.beat < 1.3 && a.beats == 3 {
+        let c = if a.at_room == world.KITCHEN { world.project(world.p3(world.PIPE_X, 1.42, -5.35)) } else { world.project(world.p3(world.tunnel_x(-5.6) - 1.03, 1.52, -5.6)) }
+        for i in 0..3u64 {
+            let q = a.beat - i.to_f32() * 0.36
+            if q < 0.0 || q > 0.34 { continue }
+            let r = 3.0 + q * 34.0
+            for j in 0..28u64 { let t = j.to_f32() / 28.0 * 6.2832; if (j + i) % 2 == 0 || q < 0.12 { a.page.dot((c.x + std.f32.cos(t) * r).to_i64(), (c.y + std.f32.sin(t) * r * 0.83).to_i64(), tui.WHITE, 0.5) } }
+        }
+    }
+    if a.paper_up > 0.03 && a.folio != 0 { tui.leaf(mut a.page, a.folio, a.paper_up, a.coarse) }
+    a.page.pen = 0
+}
+/// The blow in the pictures of the terminal: chips off him where it lands, and then his breath.
+fn App.stricken_page(mut a: App) {
+    let t = a.act_t - tui.STRUCK
+    let x0: f32 = 106.0
+    let y0: f32 = 50.0
+    if t < 0.6 {
+        for i in 0..34u64 {
+            let r = real.hash(i * 3) * std.f32.TAU
+            let v = 14.0 + 46.0 * real.hash(i * 5 + 1)
+            let x = x0 + (std.f32.cos(r) * 0.8 + 0.4) * v * t
+            let y = y0 + std.f32.sin(r) * v * t * 0.8 + 60.0 * t * t
+            a.page.dot(x.to_i64(), y.to_i64(), if i % 3 == 0 { tui.CYAN } else { tui.WHITE }, 0.09)
+            if t < 0.3 { a.page.dot(x.to_i64() + 1, y.to_i64(), if i % 3 == 0 { tui.CYAN } else { tui.WHITE }, 0.09) }
+        }
+    }
+    // out of his mouth, and over whoever is on the other end of the sword
+    for i in 0..90u64 {
+        let q = t - 0.62 - i.to_f32() * 0.012
+        if q <= 0.0 || q > 0.8 { continue }
+        let k = q / 0.8
+        let x = 93.0 + 56.0 * k
+        let y = 36.0 + 30.0 * k + (real.hash(i * 7) - 0.5) * (3.0 + 26.0 * k)
+        a.page.dot(x.to_i64(), y.to_i64(), if i % 3 == 0 { tui.CYAN } else { tui.WHITE }, 0.08)
+        if i % 2 == 0 { a.page.dot(x.to_i64() + 1, y.to_i64(), tui.WHITE, 0.08) }
+    }
+}
+fn flag(b: bool) -> u64 { if b { 1 } else { 0 } }
+
+fn App.glow(a: App) -> f32 { if a.title { 0.16 + 0.10 * std.f32.sin(a.time * 2.1) } else { a.game.glow() } }
+
+/// A film, drawn. It is only drawn anew when there is a new drawing to show.
+fn App.screen(mut a: App) {
+    let n = (a.film_t * tui.DRAWN).to_u64() + 1
+    if n == a.drawing { return }
+    // the first of it comes down from the top, like any other page
+    if a.drawing == 0 { a.repaint = 0.0 }
+    a.drawing = n
+    let q = a.stood()
+    tui.reel(mut a.page, a.film, (n - 1).to_f32() / tui.DRAWN, tui.Hero { x: q.x, y: q.y, tall: q.tall, z: q.z, flip: q.flip, sword: !a.game.wedged })
+}
+
+// ---- the terminal -------------------------------------------------------------------------------
+
+/// Under the name of the game, and then the word this ends in, in its own colour.
+const BYLINE: str = "A TEXT ADVENTURE WRITTEN IN"
+
+pub fn App.paint(mut a: App) {
+    let t = a.tty.shape()
+    let left = t.px - 1
+    let right = t.px + t.pw
+    let top = t.py - 1
+    let base = t.py + t.ph
+    a.tty.blank()
+    let dead = a.game.dead
+    a.tty.box(top, left, base, right, if a.title { "type o games presents" } else if a.fin >= 0.0 { "type o games" } else if a.film != "" || a.card != "" { "" } else { "${world.NAMES[a.at_room]}${if a.at_room == world.CAVERN { " of the evil wizard" } else { "" }}" }, if a.beat < a.beats.to_f32() * 0.36 && std.f32.fract(a.beat / 0.36) < 0.4 { PALE } else { AQUA })
+    let row = base + 1
+    let wide = std.num.min(t.pw - 4, 104)
+    // what the narrator says
+    let lines: Vec<str> = []
+    if a.title {
+        lines.push("THE CAVERN OF THE EVIL WIZARD")
+        lines.push(if wide >= BYLINE.len() + 6 { "$BYLINE BLOOD" } else { "" })
+        lines.push("")
+        lines.push(if (a.time * 1.4).to_u64() % 3 < 2 { "PRESS ENTER TO BEGIN" } else { "" })
+    } else if a.fin >= 0.0 {
+        let e = a.game.ending()
+        for l in wrap(std.text.upper(e.line), wide) { lines.push(l.clone()) }
+        lines.push("")
+        lines.push(std.text.upper(e.tally))
+        for l in wrap(std.text.upper(e.found), wide) { lines.push(l.clone()) }
+        for l in wrap(std.text.upper(e.missed), wide) { lines.push(l.clone()) }
+    } else if a.film != "" {
+        for l in wrap(std.text.upper(a.caption), wide) { lines.push(l.clone()) }
+    } else {
+        for s in a.said { for l in wrap(std.text.upper(s), wide) { lines.push(l.clone()) } }
+    }
+    let room = std.num.max(std.num.min(t.rows - std.num.min(row + 4, t.rows), if t.scale > 1 { 12 } else { 6 }), 1)
+    // where there is more to say than room to say it in, a line only makes way once there has been time to read it
+    let from: Vec<f32> = []
+    let read: Vec<f32> = []
+    let at: f32 = 0.0
+    let eye: f32 = 0.0
+    let last: u64 = 0
+    for i in 0..lines.len() {
+        let n = lines[i].len().to_f32()
+        if i >= room { at = std.f32.max(at, read[i - room]) }
+        from.push(at)
+        if a.shown > at { last = i }
+        eye = std.f32.max(eye, at) + n * 5.0 + 12.0
+        read.push(eye)
+        at += n
+    }
+    a.said_by = at
+    let skip = if last + 1 > room { last + 1 - room } else { 0u64 }
+    for i in skip..std.num.min(last + 1, lines.len()) {
+        let l = lines[i].clone()
+        let n = l.len().to_f32()
+        let budget = a.shown - from[i]
+        if budget <= 0.0 { break }
+        let part = if budget >= n { l.clone() } else { let k = std.text.floor_char_boundary(l, budget.to_u64()); l[..k].clone() }
+        a.tty.text(row + i - skip, left + 3, part, if i == 0 && a.title { ROSE } else { PALE }, CLEAR)
+        if a.title && i == 1 && part.len() > BYLINE.len() { a.tty.text(row + i - skip, left + 3 + BYLINE.len(), part[BYLINE.len()..], BLOOD, CLEAR) }
+    }
+    // the prompt, in the hero's colour, and the strip below it
+    let ask = row + room + 1
+    a.tty.put(ask - 1, left, 0x250c, ROSE, CLEAR)
+    a.tty.put(ask - 1, right, 0x2510, ROSE, CLEAR)
+    a.tty.fill(ask - 1, left + 1, right, 0x2500, ROSE, CLEAR)
+    a.tty.put(ask, left, 0x2502, ROSE, CLEAR)
+    a.tty.put(ask, right, 0x2502, ROSE, CLEAR)
+    // what he is about, set into the top of the frame
+    let aims: u64 = 0
+    if a.goal != "" && !a.held() {
+        let g = std.text.upper(a.goal)
+        if std.text.char_count(g) <= right - left - 7 {
+            a.tty.put(ask - 1, left + 2, 0x20, ROSE, CLEAR)
+            let e = a.tty.text(ask - 1, left + 3, g, PALE, CLEAR)
+            a.tty.put(ask - 1, e, 0x20, ROSE, CLEAR)
+        } else {
+            // on a narrow screen it goes below, above the buttons
+            for l in wrap(g, wide) { a.tty.text(ask + 3 + aims, left + 3, l, PALE, CLEAR); aims += 1 }
+            aims += 1
+        }
+    }
+    let col = a.tty.text(ask, left + 3, ">", ROSE, CLEAR) + 1
+    // what is typed meanwhile is there already
+    let col = if (a.film != "" || a.card != "") && a.line.len() > 0 {
+        let e = a.tty.text(ask, col, std.text.upper(a.line), ROSE, CLEAR)
+        if (a.blink * 1.9).to_u64() % 2 == 0 { a.tty.put(ask, e, 0x20, DARK, ROSE) }
+        e + 3
+    } else { col }
+    if col + 14 > right && (a.film != "" || a.card != "") {
+    } else if a.film != "" && a.film_t < 3.0 && a.film_on < 6.0 {
+        if a.film_t < 0.2 && a.film_on > 0.6 { a.tty.text(ask, col, "one moment", DUSK, CLEAR) }
+    } else if a.film != "" || a.card != "" {
+        a.tty.text(ask, col, "enter to skip", DUSK, CLEAR)
+    } else if a.fin >= 0.0 {
+        let e = a.game.ending()
+        let x = a.tty.text(ask, col, "enter: ${e.again}", ROSE, CLEAR)
+        a.tty.links.push(Link { row: ask, from: col, to: x, cmd: "\n" })
+        if !e.good { let y = a.tty.text(ask, x + 3, "esc: the title", DUSK, CLEAR); a.tty.links.push(Link { row: ask, from: x + 3, to: y, cmd: "\x1b" }) }
+    } else if dead || a.game.over {
+        a.tty.text(ask, col, if dead { if a.died > 1.6 { "press any key to try again" } else { "" } } else { "press enter" }, DUSK, CLEAR)
+    } else {
+        let e = a.tty.text(ask, col, std.text.upper(a.line), ROSE, CLEAR)
+        if (a.blink * 1.9).to_u64() % 2 == 0 { a.tty.put(ask, e, 0x20, DARK, ROSE) }
+        // where there are rows to spare below the strip, that is
+        let below = t.scale > 1 && ask + 3 < t.rows
+        if (a.line.len() == 0 || below) && !a.title {
+            // things worth trying, for people new to this; on a phone they are buttons with rows of their own
+            let x = if below { left + 1 } else { e + 3 }
+            let row = if below { ask + 3 + aims } else { ask }
+            for idea in a.game.ideas() {
+                let n = std.text.char_count(idea)
+                if x + n + 2 >= right {
+                    if !below || row + 2 >= t.rows { break }
+                    row += 2
+                    x = left + 1
+                }
+                a.tty.text(row, x, idea, if below { ROSE } else { DUSK }, CLEAR)
+                a.tty.links.push(Link { row, from: x, to: x + n, cmd: idea.clone() })
+                x += n + 3
+            }
+        }
+    }
+    let bar = ask + 1
+    a.tty.fill(bar, left, right + 1, 0x20, DARK, ROSE)
+    let s = if t.pw < 50 { "Gold:${a.tally[1]}  Food:${a.tally[2]}" } else { "Score:${a.tally[0]}  Gold:${a.tally[1]}  Food:${a.tally[2]}${if t.pw > 96 && !a.title { " (${story.meals(a.tally[2])})" } else { "" }}" }
+    a.tty.text(bar, left + 3, s, DARK, ROSE)
+    let tail = if t.pw > 70 { "tab: step inside   \u{2191}: again   help" } else { "tab: step inside" }
+    let n = std.text.char_count(tail)
+    a.tty.text(bar, right - n - 2, tail, DARK, ROSE)
+    a.tty.links.push(Link { row: bar, from: right - n - 2, to: right - n - 2 + 16, cmd: "\t" })
+    if a.gain() is .Some(g) {
+        // set into the strip, between the counts and the keys where it fits there, and over them where it does not
+        let much = " ${std.text.upper(g.0)}  "
+        let why = "${g.1} "
+        let long = std.text.char_count(much) + std.text.char_count(why)
+        let on = left + 3 + std.text.char_count(s) + 3
+        let off = right - n - 5
+        let x = if on + long <= off { on + (off - on - long) / 2 } else if on + long + 2 <= right { right - long - 1 } else { left + 1 }
+        // half a hint is worse than none, and so is half a count
+        if on + long > off { a.tty.fill(bar, if x < on { left } else { right - n - 2 }, right + 1, 0x20, DARK, ROSE) }
+        a.tty.fill(bar, x, std.num.min(x + long, right), 0x20, PALE, DARK)
+        let e = a.tty.text(bar, x, much, if a.gain_t < 0.9 && (a.gain_t * 6.0).to_u64() % 2 == 1 { PALE } else { ROSE }, DARK)
+        a.tty.text(bar, e, why, PALE, DARK)
+    }
+    if t.side { a.margin(right + 2, top, base) }
+    // a fresh screen is drawn from the top, the way terminals do
+    if a.repaint < 1.0 {
+        let lim = (a.repaint * t.rows.to_f32()).to_u64()
+        // the prompt and the bar below it stay where they are, once there are any
+        let end = if a.title { t.rows } else { std.num.max(ask, 1) - 1 }
+        if lim < end { for r in lim..end { a.tty.fill(r, 0, t.cols, 0, CLEAR, CLEAR) } }
+    }
+}
+
+/// The margin on a wide screen: what he carries, and the way up the mountain.
+fn App.margin(mut a: App, x: u64, top: u64, base: u64) {
+    let g = a.game
+    let r = x + 31
+    // a phone on its side has room for the map or the box, so what he carries goes below the map
+    let short = a.tty.rows < top + 29
+    if !short { a.tty.box(top, x, top + 8, r, "pack", AQUA) }
+    let y = if short { top + 19 } else { top + 2 }
+    if g.pod {
+        a.tty.text(y, x + 3, "thermal pod", PALE, CLEAR)
+        a.tty.text(y, x + 20, if g.warm { "\u{25cf} warm" } else { "\u{25cb} dark" }, if g.warm { ROSE } else { DEEP }, CLEAR)
+        y += 1
+    }
+    if !g.wedged && !a.title { a.tty.text(y, x + 3, "sword", PALE, CLEAR); y += 1 }
+    if g.plan { let e = a.tty.text(y, x + 3, "drainage plan", PALE, CLEAR); a.tty.links.push(Link { row: y, from: x + 3, to: e, cmd: "read plan" }); y += 1 }
+    if !a.title && !short { a.tty.text(y, x + 3, "${g.gold} gold", GREY, CLEAR); y += 1; a.tty.text(y, x + 3, story.meals(g.food), GREY, CLEAR) }
+    let m = if short { top } else { top + 10 }
+    a.tty.box(m, x, if short { m + 18 } else { std.num.min(m + 19, std.num.max(base, m + 18)) }, r, "mountain", AQUA)
+    let c = x + 7
+    a.tty.fill(m + 3, c + 1, c + 12, 0x2500, DEEP, CLEAR)
+    for i in 0..9u64 { a.tty.put(m + 4 + i, c, 0x2502, DEEP, CLEAR) }
+    for i in 0..9u64 { a.tty.put(m + 4 + i, c + 12, 0x2502, DEEP, CLEAR) }
+    a.tty.put(m + 3, c, 0x250c, DEEP, CLEAR)
+    a.tty.put(m + 3, c + 12, 0x2510, DEEP, CLEAR)
+    a.tty.fill(m + 13, c + 1, c + 12, 0x2500, DEEP, CLEAR)
+    a.tty.put(m + 13, c, 0x2514, DEEP, CLEAR)
+    a.tty.put(m + 13, c + 12, 0x2518, DEEP, CLEAR)
+    for i in 0..2u64 { a.tty.put(m + 14 + i, c + 6, 0x2502, DEEP, CLEAR) }
+    // not before it has happened
+    let known = if g.dead && g.by_fall && a.died < 0.0 { g.falls - 1 } else { g.falls }
+    if known == 0 { a.tty.text(m + 8, c - 5, "lift", DEEP, CLEAR) } else {
+        // it gives way near the top, and now he knows it
+        a.tty.put(m + 4, c, 0x2575, DEEP, CLEAR)
+        a.tty.put(m + 5, c, 0x2717, ROSE, CLEAR)
+        a.tty.put(m + 6, c, 0x2577, DEEP, CLEAR)
+        a.tty.text(m + 7, c - 6, "rotten", DEEP, CLEAR)
+        a.tty.text(m + 8, c - 6, " lift", DEEP, CLEAR)
+    }
+    a.stop(m + 3, c + 6, "cavern", world.CAVERN, 0)
+    a.stop(m + 6, c + 12, "furnace", world.FURNACE, 1)
+    a.stop(m + 9, c + 12, if g.open { "gate open" } else { "gate" }, world.GATE, 1)
+    a.stop(m + 12, c + 12, "tunnel", world.TUNNEL, 1)
+    a.stop(m + 13, c + 6, "mouth", world.MOUTH, 0)
+    a.stop(m + 16, c + 6, "home", world.KITCHEN, 1)
+}
+fn App.stop(mut a: App, row: u64, col: u64, name: str, room: u64, side: u64) {
+    let here = a.at_room == room
+    a.tty.put(row, col, if here { 0x25cf } else { 0x25cb }, if here { ROSE } else { AQUA }, CLEAR)
+    let _ = if side == 1 { a.tty.text(row, col + 2, name, if here { ROSE } else { GREY }, CLEAR) } else { a.tty.text(row - 1, col - std.text.char_count(name) / 2, name, if here { ROSE } else { GREY }, CLEAR) }
+}
+
+// ---- the real place -----------------------------------------------------------------------------
+
+/// The scepter's performance: which two pictures to mix, and how.
+fn App.moment(a: App) -> (u64, u64, f32) {
+    let d = a.game.duel
+    let loop_at = std.f32.fract(a.time / 3.6) * 8.0
+    let i = std.num.min(loop_at.to_u64(), 7)
+    let rest = (i, (i + 1) % 8, loop_at - i.to_f32())
+    if a.title { return rest }
+    match d.phase {
+        .Charge => {
+            let k = world.clamp01(d.t / a.game.pulse()) * 3.999
+            let j = 8 + d.beat * 4 + k.to_u64()
+            (j, std.num.min(j + 1, 19), std.f32.fract(k))
+        }
+        .Rapid => { let f = std.f32.abs(std.f32.sin(d.t * 18.0)); (19, 18, f) }
+        .Bolt => (20, 21, world.clamp01(d.t / story.FLIGHT))
+        .Calm => if d.t < 1.5 { let k = d.t / 1.5 * 5.99; let j = 22 + k.to_u64(); (j, std.num.min(j + 1, 27), std.f32.fract(k)) } else { let k = world.clamp01((d.t - 1.5) * 2.0); if k < 1.0 { (27, rest.0, k) } else { rest } }
+        _ => rest
+    }
+}
+
+@inline
+@overflow(wrap)
+fn mixed(a: u32, b: u32, k: u32) -> u32 {
+    let j = 256 - k
+    let lo = ((a & 0x00ff00ff) * j + (b & 0x00ff00ff) * k) >> 8
+    let hi = ((a >> 8) & 0xff) * j + ((b >> 8) & 0xff) * k
+    0xff000000 | (lo & 0x00ff00ff) | (hi & 0x0000ff00)
+}
+
+/// Puts a mix of two moments from the sheet into the front face of a place, feathered at its border and `k2` strong.
+@overflow(wrap)
+fn patch(mut face: Vec<u32>, n: u64, mut s: Sheet, i: u64, j: u64, k: f32, k2: f32, soft: bool) {
+    if s.count == 0 || n == 0 || face.len() < n * n * 6 { return }
+    let code = (i * 1000 + j).to_i64() * 100000 + (k * 256.0).to_i64() * 300 + (k2 * 256.0).to_i64()
+    if s.shown == code { return }
+    s.shown = code
+    let x0 = n * 2 + s.x
+    let y0 = n + s.y
+    if s.bare.len() == 0 { for y in 0..s.h { for x in 0..s.w { s.bare.push(face[(y0 + y) * n * 3 + x0 + x]) } } }
+    let size = s.w * s.h
+    let bare = i < s.first
+    let a = if bare { 0u64 } else { std.num.min(i - s.first, s.count - 1) * size }
+    let b = if j < s.first { 0u64 } else { std.num.min(j - s.first, s.count - 1) * size }
+    let q = (k * 256.0).to_u32()
+    let full = (std.f32.min(k2, 1.0) * 256.0).to_u32()
+    let rim: u64 = std.num.max(if soft { s.w / 9 } else { n / 72 }, 4)
+    for y in 0..s.h {
+        let ey = std.num.min(y, s.h - 1 - y)
+        let row = (y0 + y) * n * 3 + x0
+        // away from the edges, and with nothing of the bare picture showing through, the moments are all there is
+        let plain = !bare && full >= 256 && ey >= rim && s.w > rim * 2
+        let x: u64 = 0
+        while x < s.w {
+            if plain && x == rim {
+                let to = s.w - rim
+                blend(s.dots[a + y * s.w + rim..a + y * s.w + to], s.dots[b + y * s.w + rim..b + y * s.w + to], q, mut face, row + rim)
+                x = to
+                continue
+            }
+            let at = y * s.w + x
+            let c = if bare { s.bare[at] } else { mixed(s.dots[a + at], s.dots[b + at], q) }
+            let e = std.num.min(std.num.min(x, s.w - 1 - x), ey)
+            let f = if e >= rim { full } else if soft { let q = e.to_f32() / rim.to_f32(); (q * q * (3.0 - 2.0 * q) * 256.0).to_u32() * full / 256 } else { (e * 256 / rim).to_u32() * full / 256 }
+            face[row + x] = if f >= 256 { c } else { mixed(s.bare[at], c, f) }
+            x += 1
+        }
+    }
+}
+
+/// Two rows into one, `k` of 256 parts from the second.
+fn blend(a: [u32], b: [u32], k: u32, mut out: [u32], at: u64) {
+    let n = std.num.min(a.len(), b.len())
+    if at + n > out.len() { return }
+    for i in 0..n { out[at + i] = mixed(a[i], b[i], k) }
+}
+
+/// The moment after the last of his: the pillar with nobody over it.
+const MELTED: u64 = 28
+
+/// What to show of the moving things in this room: two moments, how far from one to the other, and how strongly.
+fn App.showing(a: App) -> (u64, u64, f32, f32) {
+    match a.at_room {
+        world.CAVERN => if a.game.won { (MELTED, MELTED, 0.0, 1.0) } else { (0, 0, 0.0, 0.0) }
+        world.GATE => {
+            let g = a.game
+            if a.act == "gate" && a.act_t < 2.6 {
+                let q = world.clamp01(a.act_t / 2.4) * 2.0
+                if q < 1.0 { (2u64, 3u64, world.smooth(0.2, 1.0, q), 1.0f32) } else { (3u64, 4u64, world.smooth(1.0, 1.9, q), 1.0f32) }
+            } else if a.act == "thaw" && a.act_t < 1.6 { (0u64, 1u64, world.smooth(0.2, 1.5, a.act_t), 1.0f32) } else if a.act == "wedge" && a.act_t < 0.5 { (1u64, 2u64, a.act_t * 2.0, 1.0f32) } else {
+                let s = if g.open { 4u64 } else if g.wedged { 2u64 } else if g.thawed { 1u64 } else { 0u64 }
+                (s, s, 0.0f32, 1.0f32)
+            }
+        }
+        // the kitchen has one: the table with the pod gone from it
+        _ => (0, 0, 0.0, if a.game.pod || a.game.won { if a.act == "take" { world.clamp01(a.act_t * 3.0) } else { 1.0 } } else { 0.0 })
+    }
+}
+
+/// Takes the pink of his scepter out of a picture of the cavern: whatever has both more red and more blue than plain ice has
+/// with that much green got it from there. Moonlight, which is only grey, and brown leather keep their colours.
+@overflow(wrap)
+fn quench(mut dots: Vec<u32>) {
+    for i in 0..dots.len() {
+        let c = dots[i]
+        let r = c & 255
+        let g = (c >> 8) & 255
+        let b = (c >> 16) & 255
+        let red = if g < 60 { g * 5 / 32 } else { std.num.min(9 + (g - 60) * 4 / 5, g * 5 / 8) }
+        if r <= red || b < r { continue }
+        let blue = if g < 25 { g * 2 } else if g < 65 { 50 + (g - 25) * 7 / 5 } else if g < 105 { 106 + (g - 65) * 19 / 20 } else { 144 + (g - 105) * 5 / 8 }
+        let more = (b * 9 + 40).to_i32() - (blue * 9).to_i32()
+        if more <= 0 { continue }
+        let over = std.num.min(r - red, more.to_u32() / 5)
+        let less = if over < 10 { over } else { 10 + (over - 10) * 13 / 32 }
+        dots[i] = 0xff000000 | ((b - std.num.min(less, b)) << 16) | ((g - std.num.min(over / 8, g)) << 8) | (r - over)
+    }
+}
+
+/// Brings one place up to date with what has happened there.
+fn App.dress(mut a: App, post: u64) {
+    if post >= a.sheets.len() || post >= a.nodes.len() { return }
+    if a.at_room == world.CAVERN && a.game.won && !a.sheets[post].calm && a.nodes[post].color.len() > 0 {
+        quench(mut a.nodes[post].color)
+        a.sheets[post].calm = true
+        a.sheets[post].bare.clear()
+        a.sheets[post].shown = -1
+        a.touched = true
+    }
+    let was = (a.sheets[post].shown, a.glows[post].shown)
+    let (i, j, k, k2) = a.showing()
+    let n = a.nodes[post].n
+    patch(mut a.nodes[post].color, n, mut a.sheets[post], i, j, k, k2, a.at_room == world.CAVERN)
+    let l = a.nodes[post].l
+    patch(mut a.nodes[post].light, l, mut a.glows[post], i, j, k, k2, false)
+    if was.0 != a.sheets[post].shown || was.1 != a.glows[post].shown { a.touched = true }
+}
+
+/// Strength and colour of the lamps the player can move: the pod in his hand, and what flares in the room.
+fn App.lamps(a: App) -> pano.Lamps {
+    let g = a.game
+    let beat = 0.93 + 0.07 * std.f32.sin(a.time * 2.2) * std.f32.sin(a.time * 5.1)
+    let pod = if g.pod && !a.title {
+        let k = if a.act == "thaw" { if g.warm { 1.0 } else { std.f32.max(1.5 - a.act_t, 0.0) * 1.2 } } else if a.act == "refill" { world.smooth(0.4, 2.4, a.act_t) } else if g.warm { 1.0 } else { 0.0 }
+        k * beat
+    } else { 0.0 }
+    // with the pod gone dark his eyes get used to it: a little of what the pod would show, in the colour of the ice
+    let used = if a.at_room == world.FURNACE && !a.title { std.f32.max(1.0 - pod, 0.0) } else { 0.0 }
+    let warm = world.p3(1.05 * pod + 0.20 * used, 0.56 * pod + 0.33 * used, 0.36 * pod + 0.43 * used)
+    let flare = match a.at_room {
+        world.CAVERN => { let q = std.f32.max(a.glow() - 0.14, 0.0) * 1.25; world.p3(0.95 * q, 0.36 * q, 1.05 * q) }
+        world.KITCHEN => { let q = if g.won { 1.0 + 0.10 * std.f32.sin(a.time * 7.0) * std.f32.sin(a.time * 3.1) } else { 0.0 }; world.p3(1.25 * q, 0.47 * q, 0.12 * q) }
+        world.FURNACE => { let q = if a.act == "refill" && a.act_t < 3.0 { std.f32.sin(a.act_t / 3.0 * std.f32.PI) * 1.2 } else { 0.10 + 0.05 * std.f32.sin(a.time * 1.7) }; world.p3(1.0 * q, 0.25 * q, 0.42 * q) }
+        _ => world.p3(0.0, 0.0, 0.0)
+    }
+    let lamps = pano.lamps(warm, flare)
+    lamps.dyed = a.at_room == world.KITCHEN
+    lamps
+}
+
+fn App.has(a: App, p: u64) -> bool { p < a.nodes.len() && a.nodes[p].n > 0 && a.nodes[p].m > 0 }
+
+pub const FOV: f32 = 1.02
+/// The height of the view in radians. A phone held upright sees taller, or it would be looking through a keyhole.
+fn tall_view(wide: u64, high: u64) -> f32 {
+    let half = std.f32.tan(FOV * 0.5)
+    2.0 * std.f32.atan(half * std.f32.clamp(0.42 * high.to_f32() / (half * std.f32.max(wide.to_f32(), 1.0)), 1.0, 1.6))
+}
+
+/// The nearest place whose picture is here.
+fn App.nearest(a: App) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least: f32 = 1000.0
+    for i in 0..a.nodes.len() { if a.has(i) { let d = level(a.nodes[i].at, a.pos) + (if i == 0 { 3.0 } else { 0.0 }); if d < least { least = d; best = .Some(i) } } }
+    best
+}
+
+/// Which picture of the wizard to show from here: he turns to whoever looks at him, so all that matters is how near.
+fn App.best_view(a: App, eye: world.P3) -> u64 {
+    let best: u64 = 99
+    let least: f32 = 100.0
+    let far = std.f32.max(world.P3.length(world.P3.sub(eye, WIZARD)), 0.5)
+    for i in 0..a.casts.len() {
+        if a.casts[i].count == 0 { continue }
+        let off = world.P3.length(world.P3.sub(a.nodes[i].at, WIZARD))
+        let q = std.f32.abs(std.f32.ln(far / off)) + (if i == a.seen_by { 0.0 } else { 0.12 })
+        if q < least { least = q; best = i }
+    }
+    best
+}
+
+/// Stands the wizard where he floats, as he is at this moment.
+fn App.stand_him(mut a: App, eye: pano.Camera, lamp: pano.Lamps, mut out: [u32], wide: u64, high: u64) {
+    let best = a.best_view(eye.at)
+    if best == 99 { return }
+    let k = world.clamp01((a.time - a.seen_at) / 0.3)
+    if a.seen_by == 99 { a.seen_by = best; a.was_by = best; k = 1.0 }
+    if k >= 1.0 { a.was_by = a.seen_by; if best != a.seen_by { a.seen_by = best; a.seen_at = a.time; k = 0.0 } }
+    let (i, j, f) = a.moment()
+    if a.was_by != a.seen_by { a.stand_from(a.was_by, i, j, f, 1.0 - world.smooth(0.5, 1.0, k), eye, lamp, mut out, wide, high) }
+    a.stand_from(a.seen_by, i, j, f, if a.was_by == a.seen_by { 1.0 } else { world.smooth(0.0, 0.6, k) }, eye, lamp, mut out, wide, high)
+}
+fn App.stand_from(mut a: App, p: u64, i: u64, j: u64, f: f32, shown: f32, eye: pano.Camera, lamp: pano.Lamps, mut out: [u32], wide: u64, high: u64) {
+    if p >= a.casts.len() || shown <= 0.0 { return }
+    let n = a.casts[p].count
+    if n == 0 { return }
+    let i = std.num.min(i, n - 1)
+    let j = std.num.min(j, n - 1)
+    let k = std.num.min((f * 256.0).to_u32(), 256)
+    let size = a.casts[p].w * a.casts[p].h
+    let code = (i * 1000 + j).to_i64() * 1000 + k.to_i64()
+    if a.casts[p].shown != code {
+        // between two moments he is some of each
+        a.casts[p].shown = code
+        let now: Vec<u32> = []
+        std.mem.swap(mut now, mut a.casts[p].bare)
+        if now.len() < size { now = Vec.filled<u32>(size, 0) }
+        real.blend(a.casts[p].dots[i * size..(i + 1) * size], a.casts[p].dots[j * size..(j + 1) * size], k, mut now)
+        std.mem.swap(mut now, mut a.casts[p].bare)
+    }
+    let c = real.Cut { x: a.casts[p].x, y: a.casts[p].y, w: a.casts[p].w, h: a.casts[p].h, n: a.casts[p].n, lens: a.casts[p].first.to_f32() / 10000.0 }
+    // the long lens is turned straight to him; the other looks where its place looks
+    let yaw = if c.lens < 0.9 { world.heading(a.nodes[p].at, WIZARD) } else { a.nodes[p].yaw }
+    real.figure(a.casts[p].bare, c, a.nodes[p].at, yaw, WIZARD, shown, eye, lamp, mut out, mut a.warp.far, wide, high)
+}
+
+/// Lays a picture of half the size over another, `k` of 256 parts of it.
+fn ghost(small: [u32], w: u64, h: u64, k: u32, mut out: [u32], wide: u64, high: u64) {
+    if k == 0 { return }
+    for y in 0..high {
+        let r = (y / 2) * w
+        let q = std.num.min(y / 2 + y % 2, h - 1) * w
+        for x in 0..wide {
+            // between two samples across the corner, which is smooth enough for something so faint
+            let c = small[r + x / 2]
+            let d = small[q + std.num.min(x / 2 + x % 2, w - 1)]
+            out[y * wide + x] = mixed(out[y * wide + x], (c & d) + (((c ^ d) & 0xfefefefe) >> 1), k)
+        }
+    }
+}
+
+/// Draws what the hero sees. Answers false if there is nothing to see yet.
+fn App.see(mut a: App, eye: pano.Camera, mut out: [u32], wide: u64, high: u64) -> bool {
+    let h = a.here()
+    let i = h.pa
+    let j = h.pb
+    if a.home() { let p = world.post_of(world.OPEN_HOUSE); if a.has(p) { i = p; j = p } }
+    if !a.has(i) { if a.has(j) { i = j } else { let .Some(any) = a.nearest() else { return false }; i = any } }
+    if !a.has(j) { j = i }
+    // seen from the nearer of the two places; passing the middle, one gives way to the other in a fifth of a second
+    let fade = world.clamp01((a.time - a.lead_at) / 0.2)
+    if a.lead == 99 || !a.has(a.lead) { a.lead = if h.k < 0.5 { i } else { j }; a.trail = a.lead; fade = 1.0 }
+    if fade >= 1.0 {
+        a.trail = a.lead
+        let to = if a.lead == i && h.k < 0.54 { i } else if a.lead == j && h.k > 0.46 { j } else if h.k < 0.5 { i } else { j }
+        if to != a.lead { a.lead = to; a.lead_at = a.time; fade = 0.0 }
+    }
+    let one = a.lead
+    let two = if one == i { j } else { i }
+    let lamp = a.lamps()
+    a.dress(one)
+    if two != one { a.dress(two) }
+    // with him gone his light goes from every place, one a frame
+    if a.at_room == world.CAVERN && a.game.won { for p in 0..a.nodes.len() { if a.has(p) && p < a.sheets.len() && !a.sheets[p].calm { a.dress(p); break } } }
+    let double = a.trail != one
+    // what is on the move need not be cut out as finely; it is once it stands still
+    let slid = world.P3.length(world.P3.sub(eye.at, a.eyed)) + world.P3.length(world.P3.sub(eye.ahead, a.aimed))
+    let new = slid > 0.0004 || a.touched || double || a.pair != one * 1000 + two
+    if new { a.stirred_at = a.time }
+    // less than half a pixel does not show
+    let same = !new && a.lens == eye.sx + eye.cx
+    a.pair = if double { 999999 } else { one * 1000 + two }
+    a.touched = false
+    a.lens = eye.sx + eye.cx
+    if !same { a.eyed = eye.at; a.aimed = eye.ahead }
+    a.warp.grain = if wide >= 400 && std.f32.abs(a.time - a.stirred_at) < 0.3 { 2 } else { 1 }
+    if !double { a.warp.draw(a.nodes[one], a.nodes[two], a.nodes[..], eye, lamp, same, mut out, wide, high) } else {
+        if a.trail != two { a.dress(a.trail) }
+        // whichever shows less is drawn at half the size: it is never more than half there
+        let f = world.smooth(0.0, 1.0, fade)
+        let front = if f < 0.5 { a.trail } else { one }
+        let under = if f < 0.5 { one } else { a.trail }
+        a.warp.draw(a.nodes[front], a.nodes[under], a.nodes[..], eye, lamp, false, mut out, wide, high)
+        let w = (wide + 1) / 2
+        let h = (high + 1) / 2
+        if a.second.len() != w * h { a.second = Vec.filled<u32>(w * h, 0) }
+        let (small, _) = a.eye(w, h)
+        a.warp2.draw(a.nodes[under], a.nodes[front], a.nodes[..], small, lamp, false, mut a.second, w, h)
+        ghost(a.second, w, h, ((if f < 0.5 { f } else { 1.0 - f }) * 256.0).to_u32(), mut out, wide, high)
+    }
+    if a.at_room == world.CAVERN && !a.game.won { a.stand_him(eye, lamp, mut out, wide, high) }
+    // Nell's drawing, for as long as it lies on her crate
+    if a.at_room == world.TUNNEL && !a.game.plan {
+        // turned toward whoever stands between the rails
+        let c = std.f32.cos(0.16)
+        let s = std.f32.sin(0.16)
+        let across = world.p3(0.42 * s, 0.0, 0.42 * c)
+        let down = world.p3(-0.30 * c, 0.0, 0.30 * s)
+        let mid = world.p3(world.tunnel_x(-5.75) + 0.71, 0.668, -5.69)
+        let corner = world.P3.sub(mid, world.P3.mul(world.P3.add(across, down), 0.5))
+        a.note.write(world.PLAN)
+        a.note.lay(mut out, a.warp.far, eye, wide, high, corner, across, down, world.p3(0.86, 0.80, 0.70), true)
+    }
+    if a.at_room == world.FURNACE { a.old_chute(mut out, eye, wide, high) }
+    true
+}
+
+/// The paper in his hands.
+fn App.hold_up(mut a: App, eye: pano.Camera, mut out: [u32], wide: u64, high: u64) {
+    if a.paper_up < 0.02 { return }
+    let half = std.f32.max(wide.to_f32() * eye.sx * 0.5, 0.1)
+    let away = std.f32.max(0.52, 0.47 / (2.0 * half))
+    let low = 1.0 - a.paper_up
+    let sway = std.f32.sin(a.time * 0.9) * 0.0025
+    // in a tall view the words below take more room, so it is held higher
+    let rise = if high * 10 > wide * 9 { 0.045 + 0.065 * high.to_f32() * eye.sy * away } else { 0.045 }
+    let mid = world.P3.add(eye.at, world.P3.add(world.P3.mul(eye.ahead, away), world.P3.add(world.P3.mul(eye.up, rise + sway - low * 0.62), world.P3.mul(eye.right, std.f32.sin(a.time * 0.7) * 0.002))))
+    let tip = 0.16 + low * 0.7
+    let across = world.P3.add(world.P3.mul(eye.right, 0.42), world.P3.mul(eye.up, 0.007))
+    let down = world.P3.mul(world.P3.add(world.P3.mul(eye.up, 0.0 - std.f32.cos(tip)), world.P3.mul(eye.ahead, 0.0 - std.f32.sin(tip))), 0.30)
+    let corner = world.P3.sub(mid, world.P3.mul(world.P3.add(across, down), 0.5))
+    let t = a.tint()
+    a.leaf.write(a.folio)
+    a.leaf.lay(mut out, a.warp.far, eye, wide, high, corner, across, down, world.p3(0.62 + t.x * 0.30, 0.62 + t.y * 0.30, 0.62 + t.z * 0.30), false)
+}
+
+/// The light on whatever he holds in front of him.
+fn App.tint(a: App) -> world.P3 {
+    match a.at_room {
+        world.KITCHEN => world.p3(0.95, 0.66, 0.42), world.MOUTH => world.p3(0.66, 0.86, 1.12), world.TUNNEL => world.p3(0.80, 0.82, 0.86), world.GATE => world.p3(0.82, 0.98, 1.02)
+        world.FURNACE => world.p3(0.95, 0.95, 1.10), _ => { let q = std.f32.max(a.glow() - 0.14, 0.0); world.p3(0.70 + 0.9 * q, 0.92 + 0.2 * q, 1.16 + 0.8 * q) }
+    }
+}
+
+/// Where the stone of the scepter is for someone standing at `eye`: he turns to whoever is looking, as he did for the camera.
+fn App.stone(a: App, eye: world.P3) -> world.P3 {
+    let home = world.unproject(91.0, 54.5, 7.2)
+    let yaw = if eye.z > -1.0 { 0.20f32 } else { std.f32.atan2(eye.x - home.x, eye.z - home.z) * 0.90 }
+    let aim = a.game.aim()
+    let c = std.f32.cos(aim * 0.55)
+    let s = std.f32.sin(aim * 0.55)
+    let x: f32 = -0.446
+    let y = 0.36 + 0.382 * c - 0.055 * s
+    let z = 0.382 * s + 0.055 * c
+    world.p3(home.x + x * std.f32.cos(yaw) + z * std.f32.sin(yaw), home.y + 0.20 + y, home.z - x * std.f32.sin(yaw) + z * std.f32.cos(yaw))
+}
+
+/// Everything that moves in the air in front of the real view.
+fn App.weather(mut a: App, eye: pano.Camera, mut out: [u32], wide: u64, high: u64) {
+    let outside = a.at_room == world.MOUTH
+    let tint = match a.at_room { world.KITCHEN => world.p3(1.0, 0.75, 0.5), world.FURNACE => world.p3(0.95, 0.75, 0.9), world.TUNNEL => world.p3(1.0, 0.9, 0.7), _ => world.p3(0.7, 0.92, 1.0) }
+    real.dust(mut out, a.warp.far, eye, wide, high, a.time, if outside { 420 } else if a.at_room == world.KITCHEN { 60 } else { 170 }, outside, tint)
+    if a.at_room == world.FURNACE {
+        real.steam(mut out, a.warp.far, eye, wide, high, real.Breath { from: world.p3(world.CRACK.x, world.CRACK.y + 0.05, world.CRACK.z + 0.16), way: world.p3(0.04, 0.10, 0.20), rise: 1.15, girth: 0.24, thick: 0.34, tint: world.p3(0.66, 0.70, 0.80) }, a.time)
+    }
+    if a.boiling() {
+        real.steam(mut out, a.warp.far, eye, wide, high, real.Breath { from: world.SPOUT, way: world.p3(0.10, 0.09, 0.03), rise: 0.56, girth: 0.10, thick: 0.80, tint: world.p3(0.80, 0.68, 0.56) }, a.time)
+    }
+    if a.at_room == world.CAVERN {
+        let stone = a.stone(eye.at)
+        let g = if a.game.won { 0.0 } else { a.glow() }
+        if g > 0.2 {
+            let s = eye.project(stone)
+            if s.z > 0.3 { let r = (0.5 + g * 0.9) / s.z / eye.sx; real.glow(mut out, a.warp.far, wide, high, s.x, s.y, std.f32.min(r, 900.0), 0.0, 90.0 * g, 44.0 * g, 110.0 * g) }
+        }
+        if a.bolt >= 0.0 && a.bolt < 0.85 {
+            let to = if a.died >= 0.0 { world.P3.add(world.P3.add(eye.at, world.P3.mul(eye.ahead, 0.34)), world.P3.mul(eye.up, -0.10)) } else { world.p3(1.35, 2.35, -11.6) }
+            real.bolt(mut out, mut a.heat, a.warp.far, eye, wide, high, stone, to, a.bolt, a.tick / 3 * 7919)
+        }
+        if a.game.won { real.drips(mut out, a.warp.far, eye, wide, high, world.PILLAR, a.time) }
+        if a.crack >= 0.0 { real.splinters(mut out, a.warp.far, eye, wide, high, world.p3(1.35, 2.35, -11.6), a.crack) }
+    }
+}
+/// It grows over everything, whatever he holds in front of him included.
+fn App.frosted(mut a: App, mut out: [u32], wide: u64, high: u64) { a.frost.grow(); a.frost.lay(world.clamp01((a.died - 0.5) / 3.4), mut out, wide, high) }
+
+/// The other hand, with the sword in it: held up in front of the wizard, swung back, round, and stuck.
+fn App.draw_steel(a: App, eye: pano.Camera, mut out: [u32], wide: u64, high: u64) {
+    if a.blade < 0.02 { return }
+    let h = high.to_f32()
+    let w = wide.to_f32()
+    let size = std.f32.min(h * 1.30, w * 1.75)
+    let up = world.smooth(0.0, 1.0, a.blade)
+    let x = std.f32.max(w * 0.5 - h * 0.52, w * 0.13)
+    let y = h * 0.80 + std.f32.sin(a.time * 1.3 + 0.8) * 0.004 * h + (1.0 - up) * h * 0.95
+    let turn: f32 = if w < h { -0.06 } else { 0.10 }
+    if a.act == "strike" {
+        // the lower half of him, wherever that is on this screen
+        let hem = v3(WIZARD.x + 0.20, WIZARD.y - 0.26, WIZARD.z)
+        let q = eye.project(hem)
+        let near = size * 0.80
+        let long = near * real.REACH
+        let fx = std.f32.max(q.x - h * 0.47, w * 0.06)
+        let slant = std.f32.asin(std.f32.clamp((q.x - fx) / long, 0.25, 0.94))
+        let back = world.smooth(0.0, 0.24, a.act_t)
+        let k = world.clamp01((a.act_t - 0.27) / (tui.STRUCK - 0.27))
+        k = k * k
+        x = world.mix(x - 0.05 * h * back, q.x - long * std.f32.sin(slant), k)
+        y = world.mix(y - 0.14 * h * back, q.y + long * std.f32.cos(slant), k)
+        turn = world.mix(turn - 0.42 * back, slant - real.LEAN, k)
+        size = world.mix(size, near, k)
+        // it is the wizard who moves the least when it lands
+        let t = a.act_t - tui.STRUCK
+        if t > 0.0 {
+            turn += 0.05 * std.f32.exp(-9.0 * t) * std.f32.sin(t * 70.0)
+            real.splinters(mut out, a.warp.far, eye, wide, high, hem, t)
+            let puff = world.smooth(0.55, 0.85, t) * world.smooth(2.6, 1.7, t)
+            if puff > 0.01 { real.steam(mut out, a.warp.far, eye, wide, high, real.Breath { from: v3(WIZARD.x + 0.24, WIZARD.y + 0.27, WIZARD.z), way: v3(0.95, -0.80, -0.08), rise: -0.25, girth: 0.40, thick: 0.66 * puff, tint: world.p3(0.80, 0.94, 1.0) }, a.time * 2.2) }
+        }
+    }
+    a.steel.draw(x, y, size, turn, world.smooth(0.85, 1.75, if a.act == "strike" { a.act_t - tui.STRUCK } else { 0.0 }), a.tint(), mut out, wide, high)
+}
+
+/// The apprentice's hand at the edge of the view, holding the pod.
+fn App.reach_out(a: App, mut out: [u32], wide: u64, high: u64) {
+    if a.hand.up < 0.01 { return }
+    let h = high.to_f32()
+    // it swings with each step, breathes at rest, and goes forward when there is something to warm
+    let gait = if a.moving() { 1.0f32 } else { 0.0f32 }
+    let doing = if a.act == "thaw" || a.act == "refill" { world.smooth(0.0, 0.5, a.act_t) * world.smooth(2.6, 1.8, a.act_t) } else { 0.0 }
+    let size = std.f32.min(h * 0.74, wide.to_f32() * 0.80) * (1.0 + 0.125 * doing)
+    let dx = std.f32.sin(a.walked * 4.8) * 0.010 * gait - 0.13 * doing
+    let dy = std.f32.abs(std.f32.sin(a.walked * 4.8)) * 0.014 * gait + std.f32.sin(a.time * 1.3) * 0.004 - 0.06 * doing + (1.0 - a.hand.up) * 0.75
+    let tint = a.tint()
+    let warm = if a.act == "thaw" && !a.game.warm { world.smooth(1.6, 0.2, a.act_t) } else if a.act == "refill" { world.smooth(0.4, 2.4, a.act_t) } else if a.game.warm { 0.92 + 0.08 * std.f32.sin(a.time * 2.2) * std.f32.sin(a.time * 5.1) } else { 0.0 }
+    a.hand.draw(wide.to_f32() - size * 0.90 + dx * h, h - size * 0.76 + dy * h, size, warm, tint, mut out, wide, high)
+}
+
+/// The eye, wherever it is between the painter's stool and the hero's head.
+fn App.eye(a: App, wide: u64, high: u64) -> (pano.Camera, shift.Mood) {
+    let at = a.head()
+    let moving = a.moving()
+    let lies = a.lying()
+    let (to, to_yaw, to_pitch, over) = if lies { a.floored(at) } else { (at, 0.0f32, 0.0f32, 0.0f32) }
+    if lies && a.u >= 1.0 { return (pano.camera(to, to_yaw, to_pitch, over, a.fov, wide, high), shift.Mood {}) }
+    if a.loose() && a.u >= 1.0 {
+        let rattle = a.shake * a.shake * 0.010
+        let bob = world.p3(std.f32.cos(a.yaw), 0.0, std.f32.sin(a.yaw)).mul(std.f32.sin(a.walked * 4.2) * 0.012 * a.gait).add(world.p3(0.0, 0.0 - std.f32.abs(std.f32.sin(a.walked * 4.2)) * 0.026 * a.gait + 0.013 * a.gait + std.f32.sin(a.time * 1.3) * 0.0018, 0.0))
+        let fall = if a.died > 0.0 { world.smooth(0.0, 1.8, a.died) } else { 0.0 }
+        return (pano.camera(at.add(bob).add(world.p3(0.0, a.leap() - 0.10 * fall, 0.0)), a.yaw + std.f32.sin(a.time * 47.0) * rattle, a.pitch + std.f32.sin(a.time * 53.0 + 1.0) * rattle - 0.08 * fall, std.f32.sin(a.walked * 4.2) * 0.0035 * a.gait + 0.10 * fall, a.fov, wide, high), shift.Mood {})
+    }
+    let sway = if moving { world.p3(0.0, std.f32.sin(a.walked * 9.6) * 0.018, 0.0) } else { world.p3(0.0, std.f32.sin(a.time * 1.3) * 0.0022, 0.0) }
+    let rattle = a.shake * a.shake * 0.012
+    let yaw = if lies { to_yaw } else { a.yaw + std.f32.sin(a.time * 47.0) * rattle }
+    let pitch = if lies { to_pitch } else { a.pitch + std.f32.sin(a.time * 53.0 + 1.0) * rattle - (if a.died > 0.0 { std.f32.min(a.died * 0.03, 0.06) } else { 0.0 }) }
+    if a.u >= 1.0 { return (pano.camera(world.P3.add(at, if moving { sway } else { world.p3(0.0, 0.0, 0.0) }), yaw, pitch, if moving { std.f32.sin(a.walked * 4.8) * 0.004 } else { 0.0 }, a.fov, wide, high), shift.Mood {}) }
+    let p = a.stood()
+    let head = world.unproject(p.x + 0.5, p.y - p.tall * 0.875, p.z)
+    let from = world.p3(0.0, world.EYE_Y, 0.0)
+    let u = a.u
+    let e = world.smooth(0.05, 0.74, u)
+    let far = world.P3.length(world.P3.sub(at, from))
+    // swing up and over, then down into him
+    let mid = world.P3.lerp(from, head, 0.62)
+    let turn = world.p3(mid.x, mid.y + far * 0.045, mid.z)
+    let q0 = world.P3.lerp(from, turn, e)
+    let q1 = world.P3.lerp(turn, to, e)
+    let eye = world.P3.lerp(q0, q1, e)
+    // look at him until he is the one looking
+    let d = world.P3.sub(head, from)
+    let face_yaw = std.f32.atan2(d.x, 0.0 - d.z)
+    let face_pitch = std.f32.atan2(d.y, std.f32.sqrt(d.x * d.x + d.z * d.z))
+    let k1 = world.smooth(0.06, 0.40, u)
+    let k2 = world.smooth(0.42, 0.80, u)
+    let gap = yaw - face_yaw
+    gap = gap - std.f32.floor((gap + std.f32.PI) / std.f32.TAU) * std.f32.TAU
+    let look = face_yaw * k1 + gap * k2
+    let tilt = world.mix(face_pitch * k1, pitch, k2)
+    let px = 2.0 * std.f32.tan(a.fov * 0.5) / high.to_f32()
+    let z = world.smooth(0.10, 0.78, u)
+    let sx = std.f32.exp(world.mix(std.f32.ln(1.0 / (world.FOCAL * a.dw)), std.f32.ln(px), z))
+    let sy = std.f32.exp(world.mix(std.f32.ln(world.ASPECT / (world.FOCAL * a.dh)), std.f32.ln(px), z))
+    let cx = world.mix(a.ox + world.CENTER_X * a.dw, wide.to_f32() * 0.5, z)
+    let cy = world.mix(a.oy + world.CENTER_Y * a.dh, high.to_f32() * 0.5, z)
+    let roll = std.f32.sin(world.clamp01(u / 0.8) * std.f32.PI) * 0.10 * (if gap > 0.0 { -1.0f32 } else { 1.0f32 }) + over * k2
+    let mood = shift.Mood { loose: world.smooth(0.02, 0.22, u), burst: world.smooth(0.46, 0.74, u) * 1.8, head, time: a.time }
+    (pano.lens(eye, look, tilt, roll, sx, sy, cx, cy), mood)
+}
+
+/// How far reality has spread: steadily through the room itself, then out to the horizon.
+fn App.reach(a: App, r: f32) -> f32 {
+    let room: f32 = match a.at_room { world.KITCHEN => 6.0, world.MOUTH => 12.0, world.TUNNEL => 11.0, world.GATE => 8.5, world.FURNACE => 9.0, _ => 13.0 }
+    let k = r / 0.74
+    // the wave is as wide as it is far from the eye, so it has to run well past a thing before that thing is whole
+    let far = room * k * 1.7
+    if k < 1.0 { far } else { far + 110.0 * world.smooth(0.74, 1.0, r) }
+}
+
+/// Draws the world canvas. Answers 1 if it changed.
+pub fn App.world(mut a: App, mut out: [u32], wide: u64, high: u64) -> u32 {
+    if a.u <= 0.0 || a.film != "" || a.live || wide < 2 || high < 2 { return 0 }
+    a.fov = tall_view(wide, high)
+    let (eye, mood) = a.eye(wide, high)
+    if a.u >= 1.0 {
+        let ok = a.see(eye, mut out, wide, high)
+        if !ok && a.gentle && a.dip > 0.5 { return 0 }
+        if ok && a.lying() {
+            // he comes round, for as long as it lasts
+            a.weather(eye, mut out, wide, high)
+            a.dimmed(mut out, 1.0)
+        } else if ok { a.weather(eye, mut out, wide, high); a.reach_out(mut out, wide, high); a.draw_steel(eye, mut out, wide, high); if a.died > 0.5 { a.frosted(mut out, wide, high) }; a.hold_up(eye, mut out, wide, high) } else { for i in 0..wide * high { out[i] = 0xff0a0606 } }
+        let fl = if a.bolt >= 0.0 && a.bolt < 0.3 { 1.0 - a.bolt / 0.3 } else { 0.0 }
+        real.grade(mut out, wide, high, a.dip * a.dip, fl)
+        return 1
+    }
+    a.compose()
+    a.cubes.draw(a.page, eye, mood, mut out, wide, high)
+    let r = world.clamp01((a.u - 0.56) / 0.44)
+    if r > 0.0 && a.ready() {
+        if a.flat.len() != wide * high { a.flat = Vec.filled<u32>(wide * high, 0) }
+        let scrap: Vec<u32> = []
+        std.mem.swap(mut scrap, mut a.flat)
+        if a.see(eye, mut scrap, wide, high) {
+            // the photograph shows the lift whole: he has his eyes shut until he has turned away from it
+            if a.lying() { a.dimmed(mut scrap, world.smooth(0.76, 0.98, a.u)) }
+            real.grade(mut scrap, wide, high, 1.0, 0.0)
+            shift.wave(scrap, a.warp.far, a.reach(r), a.tick, mut out, wide, high)
+        }
+        std.mem.swap(mut scrap, mut a.flat)
+    }
+    1
+}

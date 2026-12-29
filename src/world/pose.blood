@@ -1,0 +1,41 @@
+/// Where a thing is and how it is turned: the same frames the film studio uses, so that what is filmed and what is played match.
+namespace world
+
+@derive(Copy)
+pub struct Pose {
+    pub x: P3 = P3 { x: 1.0, y: 0.0, z: 0.0 }
+    pub y: P3 = P3 { x: 0.0, y: 1.0, z: 0.0 }
+    pub z: P3 = P3 { x: 0.0, y: 0.0, z: 1.0 }
+    pub at: P3 = P3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+pub fn P3.cross(a: P3, b: P3) -> P3 { p3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+pub fn P3.unit(a: P3) -> P3 { a.mul(1.0 / std.f32.max(a.length(), 0.000001)) }
+
+pub fn stood(at: P3) -> Pose { Pose { at } }
+pub fn Pose.vector(m: Pose, v: P3) -> P3 { m.x.mul(v.x).add(m.y.mul(v.y)).add(m.z.mul(v.z)) }
+pub fn Pose.point(m: Pose, p: P3) -> P3 { m.at.add(m.vector(p)) }
+/// The child, where its parent carries it.
+pub fn Pose.with(m: Pose, c: Pose) -> Pose { Pose { at: m.point(c.at), x: m.vector(c.x), y: m.vector(c.y), z: m.vector(c.z) } }
+pub fn Pose.sized(m: Pose, x: f32, y: f32, z: f32) -> Pose { Pose { x: m.x.mul(x), y: m.y.mul(y), z: m.z.mul(z), at: m.at } }
+pub fn Pose.yaw(m: Pose, a: f32) -> Pose {
+    let c = std.f32.cos(a)
+    let s = std.f32.sin(a)
+    Pose { x: m.x.mul(c).sub(m.z.mul(s)), z: m.z.mul(c).add(m.x.mul(s)), ..m }
+}
+/// Turned about an axis of the room that runs through its own middle.
+pub fn Pose.about(m: Pose, axis: P3, angle: f32) -> Pose {
+    let n = axis.unit()
+    let s = std.f32.sin(angle)
+    let c = std.f32.cos(angle)
+    Pose { x: turned(m.x, n, s, c), y: turned(m.y, n, s, c), z: turned(m.z, n, s, c), at: m.at }
+}
+fn turned(p: P3, n: P3, s: f32, c: f32) -> P3 { p.mul(c).add(n.cross(p).mul(s)).add(n.mul(n.dot(p) * (1.0 - c))) }
+/// At `from`, with -Z toward `to`.
+pub fn aimed(from: P3, to: P3) -> Pose {
+    let z = from.sub(to).unit()
+    let x = p3(0.0, 1.0, 0.0).cross(z)
+    if x.length() < 0.000001 { return stood(from) }
+    let x = x.unit()
+    Pose { x, y: z.cross(x).unit(), z, at: from }
+}

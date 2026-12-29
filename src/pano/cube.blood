@@ -1,0 +1,191 @@
+/// A captured place: what the eye sees in every direction, and how far away it is.
+namespace pano
+
+pub struct Node {
+    at: world.P3 = world.P3 { x: 0.0, y: 1.6, z: 0.0 }
+    /// Which way the front face looks.
+    yaw: f32 = 0.0
+    /// Pixels along one face of the picture and of the depth map. Zero until loaded.
+    n: u64 = 0
+    m: u64 = 0
+    color: Vec<u32> = []
+    /// Three things, one after another. First the distance along the ray for every speck, in metres; where something much
+    /// nearer or farther is right beside it, instead of a distance, minus the number of its edge, counted from one. Then
+    /// the nearest thing in each of 16 by 16 tiles of a face. Then the edges, four numbers to each: the distance on the
+    /// near side, on the far side, the speck's own, and which of the nine specks about it are near, a bit for each.
+    depth: Vec<f32> = []
+    /// Extra light that can be turned up and down: the pod in your hand, and whatever can flare. Half the size of the picture or the same.
+    l: u64 = 0
+    light: Vec<u32> = []
+}
+
+/// Where a direction lands: face, then 0..1 across and down it.
+@derive(Copy)
+pub struct Spot { face: u64, u: f32, v: f32 }
+
+@inline
+pub fn spot(x: f32, y: f32, z: f32) -> Spot {
+    let ax = std.f32.abs(x)
+    let ay = std.f32.abs(y)
+    let az = std.f32.abs(z)
+    if ax >= ay && ax >= az {
+        let k = 0.5 / ax
+        if x > 0.0 { Spot { face: 0, u: 0.5 + z * k, v: 0.5 - y * k } } else { Spot { face: 1, u: 0.5 - z * k, v: 0.5 - y * k } }
+    } else if ay >= az {
+        let k = 0.5 / ay
+        if y > 0.0 { Spot { face: 2, u: 0.5 + x * k, v: 0.5 - z * k } } else { Spot { face: 3, u: 0.5 + x * k, v: 0.5 + z * k } }
+    } else {
+        let k = 0.5 / az
+        if z > 0.0 { Spot { face: 4, u: 0.5 - x * k, v: 0.5 - y * k } } else { Spot { face: 5, u: 0.5 + x * k, v: 0.5 - y * k } }
+    }
+}
+
+/// Unpacks a depth file written by `pack depth`. The camera wrote how far ahead of it each thing is; what is kept is how
+/// far away along the ray, which is longer toward the corners of a face.
+pub fn Node.load_depth(mut node: Node, file: [u8], m: u64) -> bool {
+    let count = m * m * 6
+    let raw = try { std.compress.deflate.inflate_raw(file, count * 2)? } catch { _ => return false }
+    if raw.len() != count * 2 { return false }
+    let depth: Vec<f32> = Vec.with_capacity<f32>(count)
+    let row: Vec<i32> = Vec.filled<i32>(m, 0)
+    let at: u64 = 0
+    let step = 2.0 / m.to_f32()
+    for _ in 0..6u64 {
+        for y in 0..m {
+            let corner: i32 = 0
+            let left: i32 = 0
+            let v = (y.to_f32() + 0.5) * step - 1.0
+            for x in 0..m {
+                let z = raw[at].to_u32() | (raw[count + at].to_u32() << 8)
+                at += 1
+                let e = (z >> 1).to_i32() ^ -((z & 1).to_i32())
+                let above = row[x]
+                let guess = if y == 0 { left } else if x == 0 { above } else { left + above - corner }
+                let w = guess + e
+                corner = above
+                row[x] = w
+                left = w
+                let u = (x.to_f32() + 0.5) * step - 1.0
+                depth.push(if w > 0 { world.NEAREST * world.DEPTH_STEPS / w.to_f32() * std.f32.sqrt(1.0 + u * u + v * v) } else { 900.0 })
+            }
+        }
+    }
+    node.m = m
+    node.depth = move depth
+    node.mark()
+    true
+}
+
+pub const TILES: u64 = 16
+/// How much farther than its neighbour a thing is before there is an edge between them.
+const STEP: f32 = 1.12
+
+@inline
+fn apart(p: f32, q: f32) -> bool { std.f32.max(p, q) > std.f32.min(p, q) * STEP + 0.02 }
+
+/// Whether something ends between a speck and the one `by` farther on, or it is all one surface that is seen nearly from the
+/// side. Across a flat surface one over the distance grows by the same amount from each speck to the next. `lead` and `trail`
+/// say whether there are more specks before and after the two.
+fn ends(depth: [f32], at: u64, by: u64, lead: bool, trail: bool) -> bool {
+    if !apart(depth[at], depth[at + by]) { return false }
+    let a = 1.0 / depth[at]
+    let b = 1.0 / depth[at + by]
+    let jump = b - a
+    let p = if lead { (a - 1.0 / depth[at - by]) / jump } else { 1.0 }
+    let q = if trail { (1.0 / depth[at + by * 2] - b) / jump } else { 1.0 }
+    p < 0.4 || q < 0.4 || p > 2.5 && q > 2.5 || !lead && !trail
+}
+
+/// A speck with the outline of something running through it was given a distance somewhere between the two, where there is
+/// nothing at all. Gives each of those to whichever side it has more of.
+fn Node.settle_mixed(mut node: Node) {
+    let m = node.m
+    for _ in 0..2u64 {
+        let which: Vec<u32> = []
+        let what: Vec<f32> = []
+        for face in 0..6u64 { for y in 0..m { for x in 0..m {
+            let at = (face * m + y) * m + x
+            let own = node.depth[at]
+            // two neighbours are enough to tell for nearly all of them
+            let beside = if x + 1 < m { at } else { at - 1 }
+            let under = if y + 1 < m { at } else { at - m }
+            if !ends(node.depth, beside, 1, x > 0, x + 2 < m) && !ends(node.depth, under, m, y > 0, y + 2 < m) { continue }
+            let lo = own
+            let hi = own
+            for yy in (if y > 0 { y - 1 } else { 0 })..std.num.min(y + 2, m) { for xx in (if x > 0 { x - 1 } else { 0 })..std.num.min(x + 2, m) {
+                let z = node.depth[(face * m + yy) * m + xx]
+                lo = std.f32.min(lo, z)
+                hi = std.f32.max(hi, z)
+            } }
+            if hi < lo * 1.35 || !apart(own, lo) || !apart(own, hi) { continue }
+            which.push(at.to_u32())
+            what.push(if 1.0 / lo - 1.0 / own < 1.0 / own - 1.0 / hi { lo } else { hi })
+        } } }
+        for i in 0..which.len() { node.depth[which[i].to_u64()] = what[i] }
+    }
+}
+
+/// Finds the edges of things, and the nearest thing in every tile.
+fn Node.mark(mut node: Node) {
+    let m = node.m
+    let all = m * m * 6
+    if m < TILES || node.depth.len() != all { return }
+    node.settle_mixed()
+    let low: Vec<f32> = Vec.filled<f32>(TILES * TILES * 6, 900.0)
+    let on: Vec<u8> = Vec.filled<u8>(all, 0)
+    let k = m / TILES
+    for face in 0..6u64 { for y in 0..m {
+        let row = (face * TILES + std.num.min(y / k, TILES - 1)) * TILES
+        for x in 0..m {
+            let at = (face * m + y) * m + x
+            let z = node.depth[at]
+            let tile = row + std.num.min(x / k, TILES - 1)
+            low[tile] = std.f32.min(low[tile], z)
+            if x + 1 < m && ends(node.depth, at, 1, x > 0, x + 2 < m) { on[at] = 1; on[at + 1] = 1 }
+            if y + 1 < m {
+                if ends(node.depth, at, m, y > 0, y + 2 < m) { on[at] = 1; on[at + m] = 1 }
+                if x + 1 < m && ends(node.depth, at, m + 1, y > 0 && x > 0, y + 2 < m && x + 2 < m) { on[at] = 1; on[at + m + 1] = 1 }
+                if x > 0 && ends(node.depth, at, m - 1, y > 0 && x + 1 < m, y + 2 < m && x > 1) { on[at] = 1; on[at + m - 1] = 1 }
+            }
+        }
+    } }
+    let edges: Vec<f32> = []
+    for face in 0..6u64 { for y in 0..m { for x in 0..m {
+        let at = (face * m + y) * m + x
+        if on[at] == 0 { continue }
+        let own = node.depth[at]
+        // the nine, and the same in order
+        let nine: [f32; 9] = [own, own, own, own, own, own, own, own, own]
+        let sorted: [f32; 9] = [own, own, own, own, own, own, own, own, own]
+        for j in 0..3u64 { for i in 0..3u64 {
+            let yy = std.num.clamp(y + j, 1, m) - 1
+            let xx = std.num.clamp(x + i, 1, m) - 1
+            let z = node.depth[(face * m + yy) * m + xx]
+            let n = j * 3 + i
+            nine[n] = z
+            let p = n
+            while p > 0 && sorted[p - 1] > z { sorted[p] = sorted[p - 1]; p -= 1 }
+            sorted[p] = z
+        } }
+        // the widest gap between them divides near from far
+        let most: f32 = 1.0
+        let half = own
+        for i in 0..8u64 { let r = sorted[i + 1] / std.f32.max(sorted[i], 0.01); if r > most { most = r; half = (sorted[i] + sorted[i + 1]) * 0.5 } }
+        let near: f32 = 0.0
+        let far: f32 = 0.0
+        let c: f32 = 0.0
+        let bits: u32 = 0
+        for i in 0..9u64 { if nine[i] < half { near += nine[i]; c += 1.0; bits = bits | (1u32 << i.to_u32()) } else { far += nine[i] } }
+        if c < 1.0 || c > 8.0 { continue }
+        edges.push(if own < half { own } else { near / c })
+        edges.push(if own < half { far / (9.0 - c) } else { own })
+        edges.push(own)
+        edges.push(bits.to_f32())
+        // the number goes in once every neighbour has been looked at
+        on[at] = 2
+    } } }
+    let next: u64 = 0
+    for at in 0..all { if on[at] == 2 { next += 1; node.depth[at] = 0.0 - next.to_f32() } }
+    for z in low { node.depth.push(z) }
+    for z in edges { node.depth.push(z) }
+}

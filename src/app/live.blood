@@ -1,0 +1,931 @@
+/// The real view where a graphics chip draws it. Everything there is to see at this moment, as a list of numbers: where the eye
+/// is, what shines, what stands where, and what hangs in the air. The page draws the list and decides nothing.
+namespace app
+
+// the meshes of what moves, in the order the page knows them by
+const DOOR_LEAF: f32 = 0.0
+const POD: f32 = 1.0
+const PLATE: f32 = 2.0
+const WHEEL_IRON: f32 = 3.0
+const RIME: f32 = 4.0
+const SWORD: f32 = 5.0
+const ROBE: f32 = 6.0
+const FACE_: f32 = 7.0
+const HAT: f32 = 8.0
+const BROWS: f32 = 9.0
+const BEARD: f32 = 10.0
+const SLEEVE_L: f32 = 11.0
+const HAND_L: f32 = 12.0
+const STAFF: f32 = 13.0
+const SLEEVE_R: f32 = 14.0
+const HAND_R: f32 = 15.0
+const CROWN: f32 = 16.0
+const ORB: f32 = 17.0
+const EYE: f32 = 18.0
+const DWARF: f32 = 19.0
+const HAND: f32 = 22.0
+const NELL: f32 = 24.0
+const NELL_HEAD: f32 = 25.0
+const NELL_ARM: f32 = 26.0
+const LAMP: f32 = 27.0
+const JET: f32 = 28.0
+const MILL: f32 = 29.0
+const FIST: f32 = 30.0
+const CAGE: f32 = 31.0
+const ROPE: f32 = 32.0
+const CURL: f32 = 33.0
+const STAY: f32 = 34.0
+const WRECK: f32 = 35.0
+const CHUTE: f32 = 36.0
+const FLAP: f32 = 37.0
+const MEAL: f32 = 38.0
+
+const HEAD: u64 = 68
+/// How much brighter each room is developed.
+const GAIN: [f32; 6] = [1.7, 1.3, 1.15, 1.0, 1.0, 1.0]
+/// How thick the air is in each.
+const AIR: [f32; 6] = [0.005, 0.004, 0.013, 0.013, 0.013, 0.013]
+
+/// The passage he is in, where he is in it from its first corner, and how deep. Two rooms that meet are developed alike between
+/// their corners, so that nothing changes where the one takes over from the other.
+fn App.inside(a: App) -> (u64, f32) {
+    let best: u64 = 99
+    let deep: f32 = 0.0
+    if !a.loose() { return (best, deep) }
+    let p = world.abroad(a.at_room, a.pos)
+    for i in 0..world.WAYS.len() {
+        let w = world.WAYS[i]
+        if w.a != a.at_room && w.b != a.at_room { continue }
+        let d = w.deep(a.at_room, w.from(p))
+        if d > deep { deep = d; best = i }
+    }
+    (best, deep)
+}
+/// Something each room has its own amount of, here.
+fn App.shared(a: App, own: [f32; 6]) -> f32 {
+    let (i, m) = a.inside()
+    if i > 90 { return own[a.at_room] }
+    let w = world.WAYS[i]
+    world.mix(own[a.at_room], (own[w.a] + own[w.b]) * 0.5, m)
+}
+
+/// Whether there is nothing left of him. Not until everybody has seen it happen.
+fn App.gone(a: App) -> bool { a.game.won && a.act != "throw" }
+
+/// How the wizard holds himself. It follows what he is about, but never in a jump.
+@derive(Copy)
+pub struct Mien { yaw: f32 = 0.20, bob: f32 = 0.0, tilt: f32 = 0.0, aim: f32 = 0.0, peer: f32 = 0.3, glow: f32 = 0.75, melt: f32 = 0.0, look: world.P3 = world.P3 { x: 0.0, y: 1.6, z: 0.0 } }
+
+fn zero() -> world.P3 { world.p3(0.0, 0.0, 0.0) }
+fn v3(x: f32, y: f32, z: f32) -> world.P3 { world.p3(x, y, z) }
+
+/// Whether he walks where he likes: there is a chip to draw it from anywhere, and the floor of this room is known.
+fn App.loose(a: App) -> bool { a.live && a.at_room < a.grounds.len() && a.grounds[a.at_room].w > 1 }
+/// Where his eyes are.
+fn App.head(a: App) -> world.P3 { if a.loose() { a.pos } else { a.here().eye } }
+
+fn P3put(mut o: Vec<f32>, p: world.P3) { o.push(p.x); o.push(p.y); o.push(p.z) }
+
+// ---- the wizard ---------------------------------------------------------------------------------
+
+/// What he is doing now, as he would be if he had all the time in the world to do it.
+fn App.intent(a: App) -> Mien {
+    let d = a.game.duel
+    let t = a.time
+    let home = wizard_home()
+    let eye = if a.u < 0.5 { v3(0.0, 1.6, 0.0) } else { a.head() }
+    let to = std.f32.atan2(eye.x - home.x, eye.z - home.z)
+    let yaw = if eye.z > -1.0 { 0.20f32 } else { to * 0.90 }
+    let look = eye
+    // he has lost sight of you, and looks about
+    if a.loose() && a.game.stand == story.COVER && !a.game.won && !a.game.dead && d.phase != story.Phase.Bolt {
+        let s = std.f32.sin(t * 0.9) * 0.45 + 0.2 * std.f32.sin(t * 2.3)
+        yaw += s
+        look = home.add(v3(std.f32.sin(to + s * 1.6) * 6.0, eye.y - home.y, std.f32.cos(to + s * 1.6) * 6.0))
+    }
+    if a.act == "strike" {
+        // it shakes him a little. Then he bends down to see what it is, and breathes on it
+        let k = a.act_t - tui.STRUCK
+        let hit = if k > 0.0 { std.f32.exp(-5.0 * k) * std.f32.sin(k * 21.0) } else { 0.0 }
+        let bend = world.smooth(0.25, 0.85, k)
+        return Mien { yaw, look, bob: 0.02 - 0.05 * bend, tilt: 0.055 * hit, peer: 0.4 + 1.5 * bend, glow: 0.45 }
+    }
+    let breath = t * 1.745
+    let rest = Mien { yaw, look, bob: 0.030 * std.f32.sin(breath), tilt: 0.022 * std.f32.sin(breath + 1.1) - 0.0196, peer: 0.25 + 0.15 * std.f32.sin(breath + 2.0), glow: 0.75 }
+    if a.title { return rest }
+    match d.phase {
+        .Charge | .Rapid => {
+            let k = if d.phase == story.Phase.Rapid { 11.0 + 0.5 * std.f32.sin(d.t * 5.0) } else { (d.beat.to_f32() + world.clamp01(d.t / a.game.pulse())) * 4.0 }
+            let up = world.smooth(-1.5, 11.0, k)
+            let beat = if d.phase == story.Phase.Rapid { 0.62 + 0.38 * std.f32.sin(d.t * 36.0) } else { let q = world.clamp01(d.t / a.game.pulse()); std.f32.pow(std.f32.max(std.f32.sin(q * std.f32.PI), 0.0), 0.7) }
+            Mien { yaw, look, bob: 0.03 + 0.05 * up + 0.008 * std.f32.sin(t * 9.0) * up, tilt: -0.05 * up, aim: 0.60 * up, peer: 0.4 + 0.5 * up, glow: 0.6 + beat * (1.4 + k * 0.28) }
+        }
+        .Bolt => Mien { yaw, look, bob: 0.02, tilt: 0.10, aim: 1.0, peer: 1.0, glow: 6.5 }
+        // spent: he hangs his head and gets his breath back, and the stone is dark
+        .Calm => {
+            let left = a.game.calm() - d.t
+            let low = world.smooth(0.1, 0.8, d.t) * world.smooth(0.0, 0.7, left)
+            Mien { yaw, look, bob: -0.07 * low + 0.016 * std.f32.sin(t * 4.2), tilt: 0.02 + 0.09 * low, aim: -0.10 * low, peer: 0.3 + 0.7 * low, glow: world.mix(0.75, 0.03, low) }
+        }
+        _ => rest
+    }
+}
+pub fn wizard_home() -> world.P3 { world.unproject(91.0, 54.5, 7.2).add(v3(0.0, 0.17, 0.0)) }
+
+fn App.behave(mut a: App, dt: f32) {
+    let to = a.intent()
+    let m = a.mien
+    let q = std.f32.min(dt * 7.0, 1.0)
+    let quick = std.f32.min(dt * (if a.game.duel.phase == story.Phase.Bolt { 16.0f32 } else { 7.0f32 }), 1.0)
+    let turn = std.f32.min(dt * 3.2, 1.0)
+    a.mien = Mien {
+        yaw: m.yaw + turn_by(m.yaw, to.yaw) * turn, bob: world.mix(m.bob, to.bob, q), tilt: world.mix(m.tilt, to.tilt, q), aim: world.mix(m.aim, to.aim, quick), peer: world.mix(m.peer, to.peer, q)
+        glow: world.mix(m.glow, to.glow, std.f32.min(dt * 22.0, 1.0)), melt: 0.0, look: world.P3.lerp(m.look, to.look, std.f32.min(dt * 6.0, 1.0))
+    }
+}
+
+// ---- the sword ----------------------------------------------------------------------------------
+
+/// Where it bites: the hem of the robe, on the side he comes from.
+fn App.hem(a: App) -> world.P3 {
+    let b = wizard_base(a.mien).at
+    b.add(v3(a.pos.x - b.x, 0.0, a.pos.z - b.z).unit().mul(0.27)).add(v3(0.0, -0.34, 0.0))
+}
+
+/// How far off the ground he is, jumping at the wizard.
+fn App.leap(a: App) -> f32 { if a.act == "strike" { 0.17 * std.f32.sin(world.clamp01((a.act_t - 0.14) / 0.50) * std.f32.PI) } else { 0.0 } }
+
+/// Three quick steps, as near as the pillar lets him.
+fn App.lunge(mut a: App, dt: f32) {
+    let left = tui.STRUCK - a.act_t
+    if left <= 0.0 { return }
+    let d = v3(WIZARD.x - a.pos.x, 0.0, WIZARD.z - a.pos.z)
+    let far = d.length() - 1.80
+    if far <= 0.0 { return }
+    let v = d.unit().mul(std.f32.min(far / std.f32.max(left, dt), 7.0) * world.smooth(0.06, 0.22, a.act_t))
+    a.vx = v.x
+    a.vz = v.z
+    a.glide(dt)
+    a.vx = 0.0
+    a.vz = 0.0
+}
+
+/// The hand that holds the sword, which stands along its y axis: held up, swung back, or fast in the wizard.
+fn App.brand(a: App, cam: pano.Camera) -> world.Pose {
+    let own = world.Pose { x: cam.right, y: cam.up, z: cam.ahead.mul(-1.0), at: cam.at }
+    let half = std.f32.tan(a.fov * 0.5)
+    let aside = std.f32.min(cam.cx * cam.sx - 0.60, 0.44)
+    let gait = std.f32.min(std.f32.sqrt(a.vx * a.vx + a.vz * a.vz) / 2.2, 1.0)
+    let low = 1.0 - world.smooth(0.0, 1.0, a.blade)
+    let at = v3(-0.215 - 0.30 * aside + std.f32.sin(a.walked * 4.8 + 1.0) * 0.006 * gait, -0.205 - 0.30 * (half - 0.559) + std.f32.sin(a.time * 1.3 + 0.8) * 0.003 - std.f32.abs(std.f32.sin(a.walked * 4.8)) * 0.008 * gait - 1.05 * low, -0.52)
+    // on a narrow screen it leans outwards, clear of the scepter, whose light tells when he is about to fire
+    let dir = v3(world.mix(-0.15, 0.17, world.clamp01((aside + 0.42) / 0.60)) - 0.20 * low, 0.90, -0.42).unit()
+    let arm = v3(-0.12, -0.40, 0.99)
+    if a.act == "strike" {
+        let back = world.smooth(0.0, 0.24, a.act_t)
+        at = world.P3.lerp(at, v3(-0.23, 0.05, -0.36), back)
+        dir = world.P3.lerp(dir, v3(-0.34, 0.80, 0.42), back).unit()
+        let q = world.clamp01((a.act_t - 0.27) / (tui.STRUCK - 0.27))
+        if q > 0.0 {
+            // from here on the point of it is what stays where it is
+            let to = a.hem()
+            let wish = own.point(v3(-0.30, -0.27, -0.50))
+            let way = to.sub(wish).unit()
+            let k = q * q
+            // an arm is only so long: from further off it points at him, and from here that looks the same
+            let hold = wish.add(way.mul(std.f32.clamp(to.sub(wish).length() - 0.90, -0.25, 0.16)))
+            let p = world.P3.lerp(own.point(at), hold, k)
+            let d = world.P3.lerp(own.vector(dir), way, k).unit()
+            return gripped(p, d, own.vector(world.P3.lerp(arm, v3(-0.62, -0.95, 0.30), k)))
+        }
+    }
+    gripped(own.point(at), own.vector(dir), own.vector(arm))
+}
+/// The left hand round something that stands along `up`, turned so that the arm comes from `arm`.
+fn gripped(at: world.P3, up: world.P3, arm: world.P3) -> world.Pose {
+    let e = arm.sub(up.mul(arm.dot(up))).unit()
+    let f = up.cross(e)
+    world.Pose { x: f.mul(0.78).sub(e.mul(0.625)), y: up, z: e.mul(0.78).add(f.mul(0.625)), at }
+}
+
+/// What the blow does: splinters, then his breath, and the frost that comes down the blade with it.
+fn App.stricken(a: App, mut s: Shot, cam: pano.Camera, mouth: world.P3) {
+    let t = a.act_t - tui.STRUCK
+    if t < 0.0 { return }
+    let hand = a.brand(cam)
+    let bite = a.hem()
+    if t < 0.9 {
+        let out = cam.at.sub(bite).unit()
+        for i in 0..54u64 {
+            let v = 0.6 + 2.2 * hash(i * 7 + 2)
+            let w = out.mul(0.7).add(v3(hash(i * 3) - 0.5, hash(i * 5) - 0.15, hash(i * 11) - 0.5).mul(1.7)).mul(v * t)
+            s.card(0.0, bite.add(w).add(v3(0.0, -4.9 * t * t, 0.0)), 0.006 + 0.010 * hash(i * 13), 1.0 + hash(i) * 1.6, v3(0.60, 1.00, 1.25).mul(world.clamp01(1.0 - t / 0.9)), 0.0, hash(i) * 6.0 + t * 11.0, 0.0)
+        }
+        for i in 0..8u64 { let r = hash(i * 23) * std.f32.TAU; s.card(2.0, bite.add(v3(std.f32.cos(r) * t * 0.5, (hash(i * 29) - 0.3) * t * 0.5, std.f32.sin(r) * t * 0.5)), 0.05 + 0.30 * t, 1.0, v3(0.34, 0.50, 0.60), 0.26 * world.clamp01(1.0 - t / 0.8), r, hash(i)) }
+        s.light(glowing(bite.add(out.mul(0.22)), v3(3.4, 5.4, 7.6).mul(std.f32.exp(-9.0 * t)), 0.05, 0.4), 1.0)
+    }
+    // a long breath out, down the blade
+    let to = hand.point(v3(0.0, 0.10, 0.0))
+    for i in 0..56u64 {
+        let age = t - 0.62 - i.to_f32() * 0.022
+        if age <= 0.0 || age > 1.1 { continue }
+        let k = age / 1.1
+        let p = world.P3.lerp(mouth, to, std.f32.sqrt(k) * 0.96).add(v3(hash(i * 3) - 0.5, hash(i * 5) - 0.5, hash(i * 7) - 0.5).mul(0.05 + 0.30 * k))
+        s.card(2.0, p, 0.030 + 0.17 * k, 1.0, v3(0.46, 0.66, 0.78), 0.24 * world.smooth(0.0, 0.08, k) * (1.0 - k), hash(i) * 6.0 + k * 1.5, hash(i * 17))
+    }
+    let run = a.rimed()
+    for i in 0..150u64 {
+        // from the point to the hilt, and then over his hand
+        let u = hash(i * 3 + 1)
+        if u > run * 1.05 { continue }
+        let side = (hash(i * 5 + 2) - 0.5) * (if u > 0.90 { 0.085f32 } else { 0.046f32 })
+        let glint = 0.55 + 0.45 * std.f32.sin(a.time * (3.0 + 4.0 * hash(i * 11)) + i.to_f32())
+        s.card(0.0, hand.point(v3(side, 0.96 - 0.98 * u, 0.012)), 0.007 + 0.012 * hash(i * 13), 1.0, v3(0.34, 0.60, 0.78).mul(glint * world.clamp01((run * 1.05 - u) * 8.0)), 0.0, hash(i) * 6.0, 0.0)
+    }
+}
+/// How far the frost has come down the blade.
+fn App.rimed(a: App) -> f32 { if a.act == "strike" { world.smooth(0.85, 1.75, a.act_t - tui.STRUCK) } else { 0.0 } }
+
+fn swing(pivot: world.P3, turn: f32, lift: f32) -> world.Pose {
+    let r = world.stood(zero()).about(v3(0.0, 1.0, 0.0), turn).about(v3(0.0, 0.0, 1.0), lift * 0.5)
+    world.Pose { at: pivot.sub(r.vector(pivot)), ..r }
+}
+fn wizard_base(m: Mien) -> world.Pose {
+    let base = world.stood(wizard_home().add(v3(0.0, m.bob, 0.0))).yaw(m.yaw).about(v3(0.0, 0.0, 1.0), m.tilt)
+    if m.melt <= 0.0 { return base }
+    let k = 1.0 - 0.90 * m.melt
+    let wide = (1.0 + 0.55 * m.melt) * (1.0 - 0.80 * world.smooth(0.55, 1.0, m.melt))
+    let low = base.sized(wide, k, wide)
+    world.Pose { at: low.at.add(v3(0.0, -0.80 * m.melt - 0.25 * world.smooth(0.6, 1.0, m.melt), 0.0)), ..low }
+}
+const STONE_AT: world.P3 = world.P3 { x: -0.446, y: 0.742, z: 0.055 }
+fn wizard_arm(m: Mien, base: world.Pose) -> world.Pose { base.with(swing(v3(-0.12, 0.36, 0.0), -0.22 * m.aim, -0.55 * m.aim)) }
+/// Where the stone of the scepter is now.
+pub fn App.stone_now(a: App) -> world.P3 { wizard_arm(a.mien, wizard_base(a.mien)).point(STONE_AT) }
+
+// ---- the list -----------------------------------------------------------------------------------
+
+struct Shot { lights: Vec<f32> = [], things: Vec<f32> = [], cards: Vec<f32> = [], bolts: Vec<f32> = [], leaves: Vec<f32> = [] }
+
+fn Shot.light(mut s: Shot, l: world.Light, k: f32) {
+    P3put(mut s.lights, l.at)
+    s.lights.push(match l.kind { .Spot => 1.0f32, .Sun => 2.0f32, _ => 0.0f32 })
+    P3put(mut s.lights, l.tint.mul(k))
+    s.lights.push(l.size)
+    P3put(mut s.lights, l.aim)
+    s.lights.push(l.none)
+    s.lights.push(l.full)
+    s.lights.push(if l.cast { 1.0 } else { 0.0 })
+    s.lights.push(l.air)
+    s.lights.push(l.set.to_f32())
+}
+/// The halo of a lamp whose light is on the walls already.
+fn Shot.halo(mut s: Shot, l: world.Light, k: f32) {
+    s.light(l, k)
+    let n = s.lights.len()
+    s.lights[n - 3] = -1.0
+}
+fn glowing(at: world.P3, tint: world.P3, size: f32, air: f32) -> world.Light { world.Light { kind: .Point, at, aim: zero(), tint, size, high: 0.0, full: 0.0, none: 0.0, live: true, cast: false, set: 0, air } }
+/// A mesh, where it is. `spot` is one of the places whose light was measured apart, or -1 for wherever it happens to be.
+fn Shot.thing(mut s: Shot, mesh: f32, at: world.Pose, spot: f32, emit: world.P3) { s.put(mesh, at, spot, emit, 2.0) }
+/// `how` 1 is held right in front of the eye, 2 throws a shadow, 0 does neither.
+fn Shot.put(mut s: Shot, mesh: f32, at: world.Pose, spot: f32, emit: world.P3, how: f32) {
+    s.things.push(mesh)
+    s.things.push(how)
+    s.things.push(spot)
+    s.things.push(0.0)
+    P3put(mut s.things, emit)
+    s.things.push(0.0)
+    P3put(mut s.things, at.x)
+    P3put(mut s.things, at.y)
+    P3put(mut s.things, at.z)
+    P3put(mut s.things, at.at)
+}
+/// Something that always faces the eye: 0 a glow, 1 a flame, 2 a puff.
+fn Shot.card(mut s: Shot, kind: f32, at: world.P3, size: f32, tall: f32, tint: world.P3, thick: f32, turn: f32, seed: f32) {
+    P3put(mut s.cards, at)
+    s.cards.push(size)
+    P3put(mut s.cards, tint)
+    s.cards.push(thick)
+    s.cards.push(kind)
+    s.cards.push(tall)
+    s.cards.push(turn)
+    s.cards.push(seed)
+}
+fn hash(i: u64) -> f32 { real.hash(i) }
+
+/// Steam: `n` puffs on their way from a hole, each growing and thinning as it goes.
+fn Shot.steam(mut s: Shot, from: world.P3, way: world.P3, rise: f32, girth: f32, n: u64, tint: world.P3, thick: f32, speed: f32, time: f32) {
+    for i in 0..n {
+        let k = i.to_f32() / n.to_f32() + time * speed
+        let q = std.f32.fract(k)
+        let turn = std.f32.floor(k).to_i64()
+        let seed = i * 37 + (if turn < 0 { 0u64 } else { turn.to_u64() % 1000 }) * 101
+        let push = std.f32.sqrt(q)
+        let a = hash(seed) * std.f32.TAU
+        let sway = girth * 0.7 * q
+        let p = v3(from.x + way.x * push + std.f32.cos(a) * sway + std.f32.sin(time * 0.9 + a) * sway * 0.5, from.y + way.y * push + rise * q * (0.55 + 0.45 * q), from.z + way.z * push + std.f32.sin(a) * sway)
+        s.card(2.0, p, girth * (0.16 + 0.95 * push), 1.0, tint, thick * world.smooth(0.0, 0.10, q) * (1.0 - q) * (1.0 - q), a, hash(seed + 5))
+    }
+}
+
+/// A flicker that never repeats, about 1.
+fn flicker(t: f32, much: f32) -> f32 { 1.0 + much * (std.f32.sin(t * 11.3) * 0.4 + std.f32.sin(t * 7.1 + 1.3) * 0.35 + std.f32.sin(t * 17.9 + 0.4) * 0.25) }
+
+/// How warm the pod is, 0 to 1, as its light shows it.
+fn App.pod_heat(a: App) -> f32 {
+    let g = a.game
+    let beat = 0.94 + 0.06 * std.f32.sin(a.time * 2.2) * std.f32.sin(a.time * 5.1)
+    beat * (if a.act == "thaw" { if g.warm { 1.0f32 } else { std.f32.clamp(1.5 - a.act_t, 0.0, 1.0) } } else if a.act == "refill" { world.smooth(0.4, 2.4, a.act_t) } else if g.warm { 1.0f32 } else { 0.0f32 })
+}
+
+/// How far the gate has come up and the wheel round.
+fn App.gear(a: App) -> (f32, f32) {
+    let g = a.game
+    if a.act == "gate" && a.act_t < 3.2 {
+        // it sticks, gives, and comes up in heaves
+        let q = a.act_t
+        let t = 0.75 * world.smooth(0.35, 1.0, q) + 1.35 * world.smooth(1.15, 2.6, q)
+        return (0.55 * world.smooth(0.55, 1.1, q) + 1.40 * world.smooth(1.25, 2.75, q), t)
+    }
+    if g.open { (1.95, 2.1) } else { (0.0, 0.0) }
+}
+
+/// The strand of a bolt from one place to another: how much of it there is yet, and how bright.
+fn Shot.strand(mut s: Shot, from: world.P3, to: world.P3, eye: world.P3, part: f32, bright: f32, seed: u64) {
+    let d = to.sub(from)
+    let l = d.length()
+    let side = d.cross(v3(0.0, 1.0, 0.0)).unit()
+    let up = side.cross(d).unit()
+    let n: u64 = 26
+    let last = from
+    for i in 1..n + 1 {
+        let u = i.to_f32() / n.to_f32()
+        if u > part { break }
+        let loose = std.f32.sin(world.clamp01(u) * std.f32.PI)
+        let wide = l * 0.034 * (0.25 + loose)
+        let j = from.add(d.mul(u)).add(side.mul((hash(seed + i * 3) - 0.5) * wide + std.f32.sin(u * 9.0 + hash(seed) * 6.0) * wide * 0.5)).add(up.mul((hash(seed + i * 5 + 900) - 0.5) * wide))
+        let w = 0.020 + 0.004 * std.f32.max(j.sub(eye).length() - 3.0, 0.0)
+        P3put(mut s.bolts, last)
+        s.bolts.push(bright)
+        P3put(mut s.bolts, j)
+        s.bolts.push(w)
+        if i % 3 == 1 && i + 2 < n {
+            // a fork wanders off
+            let at = j
+            let way = d.unit().add(side.mul((hash(seed + i * 7) - 0.5) * 2.4)).add(up.mul((hash(seed + i * 11) - 0.5) * 1.9)).unit()
+            let long = l * (0.05 + 0.10 * hash(seed + i * 13))
+            for m in 1..5u64 {
+                let e = j.add(way.mul(long * m.to_f32() / 4.0)).add(side.mul((hash(seed + i * 17 + m) - 0.5) * long * 0.35)).add(up.mul((hash(seed + i * 19 + m) - 0.5) * long * 0.35))
+                P3put(mut s.bolts, at)
+                s.bolts.push(bright * (0.7 - 0.13 * m.to_f32()))
+                P3put(mut s.bolts, e)
+                s.bolts.push(w * (0.60 - 0.10 * m.to_f32()))
+                at = e
+            }
+        }
+        last = j
+    }
+}
+
+/// The lamps of a room as they burn now. Answers the light that comes and goes with the story there, for the walls it falls on.
+fn App.shine(a: App, mut s: Shot, room: u64) -> world.P3 {
+    let t = a.time
+    let flare = zero()
+    for lamp in world.own_lights(room) {
+        if !lamp.live { continue }
+        // the lamp of the lift goes where the lift goes
+        if room == world.MOUTH && lamp.kind == world.Glow.Point && a.hoisted() { continue }
+        let l = lamp
+        let k: f32 = 1.0
+        if l.kind != world.Glow.Sun && (room == world.KITCHEN) || (room == world.TUNNEL && l.at.z > -8.0 && l.cast) || (room == world.MOUTH && l.cast && l.kind == world.Glow.Point) || (room == world.GATE && l.cast && l.kind == world.Glow.Point) { k = flicker(t, if room == world.KITCHEN { 0.16 } else { 0.07 }) }
+        if l.set == 1 {
+            if room == world.CAVERN { if a.gone() { continue }; k = a.mien.glow; l.at = a.stone_now() }
+            if room == world.FURNACE { k = 0.92 + 0.10 * std.f32.sin(t * 1.7) + (if a.act == "refill" && a.act_t < 3.0 { std.f32.sin(a.act_t / 3.0 * std.f32.PI) * 1.6 } else { 0.0 }); flare = l.tint.mul(k / 1.257) }
+        }
+        s.light(l, k)
+    }
+    if room == world.CAVERN && !a.gone() { flare = v3(1.86, 0.26, 1.71).mul(a.mien.glow) }
+    flare
+}
+/// The halos of what shines without being drawn as a light: what lies beyond the gate, and the lanterns in the passages, from
+/// where they can be seen.
+fn App.halos(a: App, mut s: Shot, room: u64, eye: world.P3) {
+    for l in world.own_lights(room) { if !l.live && l.air > 0.0 && (room != world.GATE || a.game.open) { s.halo(l, 1.0) } }
+    if !a.loose() { return }
+    for w in world.WAYS {
+        if w.a != room && w.b != room || w.b == world.CAVERN { continue }
+        let o = w.at.sub(world.LIES[room])
+        let lamp = world.way_lamp(w)
+        let q = eye.sub(o)
+        let far: f32 = 0.0
+        for i in 0..25u64 { far = std.f32.max(far, w.off_in(room, q.lerp(lamp, i.to_f32() / 24.0))) }
+        let k = world.smooth(1.30, 1.02, far)
+        if k > 0.0 { s.halo(glowing(o.add(lamp), v3(3.0, 1.85, 0.84), 0.03, 0.7), k) }
+    }
+}
+/// The lamps of any room, for the page to work out its shadows before he gets there.
+pub fn App.lamps_of(a: App, room: u64, mut out: [f32]) -> u64 {
+    if room > 5 { return 0 }
+    let s = Shot {}
+    let f = a.shine(mut s, room)
+    s.lights.push(f.x)
+    s.lights.push(f.y)
+    s.lights.push(f.z)
+    s.lights.push(GAIN[room])
+    let n = std.num.min(out.len(), s.lights.len())
+    for i in 0..n { out[i] = s.lights[i] }
+    n
+}
+
+/// Everything there is to see now. `wide` and `high` are the size of the picture.
+pub fn App.scene_now(mut a: App, wide: f32, high: f32) {
+    let o: Vec<f32> = Vec.filled<f32>(HEAD, 0.0)
+    a.shot.clear()
+    if wide < 2.0 || high < 2.0 || a.at_room > 5 { return }
+    a.fov = tall_view(wide.to_u64(), high.to_u64())
+    let (own, mood) = a.eye(wide.to_u64(), high.to_u64())
+    let cam = a.through(own, wide.to_u64(), high.to_u64())
+    let s = Shot {}
+    let g = a.game
+    let t = a.time
+    let room = a.at_room
+    let eye = cam.at
+    let heat = if g.pod && !a.title { a.pod_heat() } else { 0.0 }
+    let flare = a.shine(mut s, room)
+    a.halos(mut s, room, eye)
+    let ember = zero()
+    // ---- what is in the room
+    let fire = a.fire()
+    let stove = fire > 0.0
+    if stove {
+        let k = flicker(t * 0.8, 0.22) * fire
+        flare = v3(2.10, 0.86, 0.27).mul(k)
+        ember = v3(9.0, 2.7, 0.55).mul(k)
+        for i in 0..5u64 { let x = 1.42 + 0.06 * i.to_f32(); s.card(1.0, v3(x, 0.50 + 0.02 * hash(i), -4.60 - 0.05 * hash(i * 3)), 0.055 * (0.4 + 0.6 * fire), 1.7, v3(5.0, 3.4, 1.7).mul(fire), 0.0, 0.0, i.to_f32() * 3.7) }
+    }
+    if room == world.FURNACE { ember = v3(0.5, 0.115, 0.155).mul(0.3) }
+    match room {
+        world.KITCHEN => a.kitchen(mut s)
+        world.TUNNEL => if !g.plan {
+            // Nell's drawing, for as long as it lies on her crate
+            let c = std.f32.cos(0.16)
+            let n = std.f32.sin(0.16)
+            let across = v3(0.42 * n, 0.0, 0.42 * c)
+            let down = v3(-0.30 * c, 0.0, 0.30 * n)
+            let mid = v3(world.tunnel_x(-5.75) + 0.71, 0.672, -5.69)
+            s.leaves.push(world.PLAN.to_f32())
+            s.leaves.push(0.0)
+            P3put(mut s.leaves, mid.sub(across.add(down).mul(0.5)))
+            P3put(mut s.leaves, across)
+            P3put(mut s.leaves, down)
+            P3put(mut s.leaves, v3(0.62, 0.50, 0.36))
+        }
+        world.MOUTH => { a.valley(mut s); a.mine(mut s) }
+        world.GATE => a.floodgate(mut s)
+        world.FURNACE => { a.dinner(mut s, cam); s.steam(v3(world.CRACK.x, world.CRACK.y + 0.05, world.CRACK.z + 0.16), v3(0.04, 0.10, 0.26), 1.25, 0.26, 26, v3(0.23, 0.22, 0.26), 0.20, 0.34, t) }
+        world.CAVERN => a.cavern(mut s, cam)
+        _ => {}
+    }
+    // ---- what he does
+    let hand = a.grip(cam)
+    if heat > 0.01 && a.hand.up > 0.02 { s.light(glowing(hand.at.add(cam.ahead.mul(0.16)).add(cam.up.mul(0.05)), a.torch().mul(heat * world.clamp01(a.hand.up)), 0.05, 0.30), 1.0) }
+    if g.pod && !a.title && a.hand.up > 0.02 && a.u >= 1.0 {
+        s.put(HAND, hand, -1.0, zero(), 1.0)
+        s.put(POD, hand, -1.0, v3(7.0, 2.5, 1.25).mul(heat), 1.0)
+        // heat makes the air above it move
+        if (a.act == "thaw" || a.act == "refill") && a.act_t < 2.6 { s.steam(hand.at.add(cam.ahead.mul(0.18)), v3(0.0, 0.04, 0.0), 0.36, 0.13, 14, v3(0.34, 0.28, 0.26), 0.16 * world.smooth(0.2, 0.8, a.act_t) * world.smooth(2.6, 1.6, a.act_t), 0.7, t) }
+    }
+    if a.blade > 0.02 && a.u >= 1.0 && !a.title && a.film == "" {
+        let fist = a.brand(cam)
+        // held in front of the eye until it is let go at him: then it has to get stuck in something
+        let how: f32 = if a.act == "strike" && a.act_t > 0.30 { 2.0 } else { 1.0 }
+        let cold = v3(0.10, 0.18, 0.24).mul(a.rimed())
+        s.put(FIST, fist, -1.0, cold.mul(0.4), how)
+        s.put(SWORD, fist.with(world.stood(v3(0.0, -0.030, 0.0))), -1.0, cold, how)
+    }
+    // his breath, in the cold
+    if a.u >= 1.0 && !a.title && a.died < 0.0 && !stove && a.film == "" && a.homing < 0.0 {
+        let q = std.f32.fract(t / 4.3) * 4.3
+        if q < 2.0 { for i in 0..9u64 {
+            let k = q - i.to_f32() * 0.07
+            if k <= 0.0 { continue }
+            let p = eye.add(cam.ahead.mul(0.30 + 0.30 * std.f32.sqrt(k))).add(cam.up.mul(-0.20 + (0.02 + 0.09 * hash(i * 13)) * k)).add(cam.right.mul((hash(i * 9) - 0.5) * 0.34 * std.f32.sqrt(k)))
+            s.card(2.0, p, 0.045 + 0.13 * k, 1.0, a.hue(tone(room)).mul(0.20), 0.021 * world.smooth(0.0, 0.3, k) * world.smooth(1.5, 0.35, k), hash(i) * 6.0 + k * 0.4, hash(i * 5 + (t / 4.3).to_u64() * 3))
+        } }
+    }
+    // ---- what he reads
+    if a.paper_up > 0.02 && a.u >= 1.0 {
+        let half = wide / high * std.f32.tan(a.fov * 0.5)
+        let away = std.f32.max(0.52, 0.47 / (2.0 * half))
+        let low = 1.0 - a.paper_up
+        let sway = std.f32.sin(t * 0.9) * 0.0025
+        let rise = if high * 10.0 > wide * 9.0 { 0.045 + 0.13 * std.f32.tan(a.fov * 0.5) * away } else { 0.045 }
+        let mid = eye.add(cam.ahead.mul(away)).add(cam.up.mul(rise + sway - low * 0.62)).add(cam.right.mul(std.f32.sin(t * 0.7) * 0.002))
+        let tip = 0.16 + low * 0.7
+        let across = cam.right.mul(0.42).add(cam.up.mul(0.007))
+        let down = cam.up.mul(0.0 - std.f32.cos(tip)).add(cam.ahead.mul(0.0 - std.f32.sin(tip))).mul(0.30)
+        s.leaves.push(a.folio.to_f32())
+        s.leaves.push(1.0)
+        P3put(mut s.leaves, mid.sub(across.add(down).mul(0.5)))
+        P3put(mut s.leaves, across)
+        P3put(mut s.leaves, down)
+        let c = a.tint()
+        P3put(mut s.leaves, v3(0.62 + c.x * 0.30, 0.62 + c.y * 0.30, 0.62 + c.z * 0.30).mul(0.62 / a.shared(GAIN)))
+    }
+    // ---- the head of the list
+    o[1] = room.to_f32()
+    o[2] = a.u
+    o[3] = t
+    set3(mut o, 4, eye)
+    set3(mut o, 7, cam.right)
+    set3(mut o, 10, cam.up)
+    set3(mut o, 13, cam.ahead)
+    o[16] = 2.0 / (wide * cam.sx)
+    o[17] = 2.0 / (high * cam.sy)
+    o[18] = 2.0 * cam.cx / wide - 1.0
+    o[19] = 1.0 - 2.0 * cam.cy / high
+    o[21] = if a.bolt >= 0.0 && a.bolt < 0.35 { (1.0 - a.bolt / 0.35) * 0.55 } else { 0.0 }
+    o[22] = if a.died > 0.35 && !a.game.by_fall { world.clamp01((a.died - 0.35) / 3.0) } else { 0.0 }
+    set3(mut o, 23, flare)
+    o[26] = a.shared(GAIN) * a.eyelids()
+    set3(mut o, 27, ember)
+    // a cut within a film is a cut, and what the lens does not have sharp is not
+    let (focus, lens) = a.blur()
+    let (take, _) = a.part()
+    o[56] = if take == 3 || take == 9 { 1.0 } else { 0.0 }
+    o[57] = focus
+    o[58] = lens
+    o[59] = if take > 0 { 1.0 } else { 0.0 }
+    o[30] = if room == world.KITCHEN { 1.0 } else if a.hoisted() { 2.0 } else if room == world.MOUTH && a.game.dead && a.game.by_fall { -1.0 } else { 0.0 }
+    // dust, everywhere but in the open, where it snows; at the mouth of the mine the one begins where the other ends
+    let snow = room == world.MOUTH
+    let (way, deep) = a.inside()
+    o[31] = match room { world.KITCHEN => 260.0, world.MOUTH => if eye.z < -4.5 { 700.0 } else { 0.0 }, _ => 700.0 }
+    o[32] = if snow { 2600.0 } else { 0.0 }
+    o[33] = -8.9
+    set3(mut o, 36, a.hue(tone(if snow { world.TUNNEL } else { room })).mul(0.05))
+    set3(mut o, 65, tone(world.MOUTH).mul(0.16))
+    o[60] = (a.moved % 4096).to_f32()
+    set3(mut o, 61, a.moved_by)
+    o[64] = if way < 90 { world.mix(AIR[room], 0.013, deep) } else { AIR[room] }
+    o[39] = a.reach(world.clamp01((a.u - 0.56) / 0.44))
+    o[40] = mood.loose
+    o[41] = mood.burst
+    set3(mut o, 42, mood.head)
+    o[45] = (s.lights.len() / 16).to_f32()
+    o[46] = (s.things.len() / 20).to_f32()
+    o[47] = (s.cards.len() / 12).to_f32()
+    o[48] = (s.bolts.len() / 8).to_f32()
+    o[49] = (s.leaves.len() / 14).to_f32()
+    o[51] = (a.cuts % 4096).to_f32()
+    // the windows of the village, and the crack the wizard's light comes from
+    if g.won { set3(mut o, 52, v3(2.6, 1.15, 0.36)) }
+    o[55] = if g.won { 0.0 } else { 1.0 }
+    o.append_copy(s.lights)
+    o.append_copy(s.things)
+    o.append_copy(s.cards)
+    o.append_copy(s.bolts)
+    o.append_copy(s.leaves)
+    a.shot = move o
+}
+fn set3(mut o: Vec<f32>, i: u64, p: world.P3) { o[i] = p.x; o[i + 1] = p.y; o[i + 2] = p.z }
+/// The colour of light on what hangs in the air here, which is `own` in the room itself.
+fn App.hue(a: App, own: world.P3) -> world.P3 {
+    let (i, m) = a.inside()
+    if i > 90 { return own }
+    let w = world.WAYS[i]
+    world.P3.lerp(own, tone(if w.a == world.MOUTH { world.TUNNEL } else { w.a }).add(tone(w.b)).mul(0.5), m)
+}
+/// The colour of light on what hangs in the air.
+fn tone(room: u64) -> world.P3 {
+    match room { world.KITCHEN => v3(1.0, 0.72, 0.46), world.MOUTH => v3(0.75, 0.92, 1.05), world.TUNNEL => v3(0.86, 0.90, 0.80), world.GATE => v3(0.66, 0.96, 1.0), world.FURNACE => v3(0.74, 0.86, 1.0), _ => v3(0.62, 0.90, 1.05) }
+}
+
+/// The light of the pod in his hand: next to all that ice in the cavern a little goes a long way.
+fn App.torch(a: App) -> world.P3 {
+    let cave = v3(0.80, 0.30, 0.10)
+    let rock = v3(1.9, 0.98, 0.60)
+    let (i, m) = a.inside()
+    let own = if a.at_room == world.CAVERN { cave } else { rock }
+    if i < 90 && world.WAYS[i].b == world.CAVERN { world.P3.lerp(own, cave.add(rock).mul(0.5), m) } else { own }
+}
+
+/// The hand that holds the pod, in front of his eyes.
+fn App.grip(a: App, cam: pano.Camera) -> world.Pose {
+    let gait = std.f32.min(std.f32.sqrt(a.vx * a.vx + a.vz * a.vz) / 2.2 + (if a.way.len() > 0 { 1.0f32 } else { 0.0f32 }), 1.0)
+    let doing = if a.act == "thaw" || a.act == "refill" { world.smooth(0.0, 0.5, a.act_t) * world.smooth(2.6, 1.8, a.act_t) } else { 0.0 }
+    let half = std.f32.tan(a.fov * 0.5)
+    // held at the same corner of the view whatever its shape
+    let aside = std.f32.min(cam.cx * cam.sx - 0.60, 0.44)
+    let x = 0.17 + 0.30 * aside + std.f32.sin(a.walked * 4.8) * 0.006 * gait - 0.09 * doing - std.f32.clamp(a.turn_x, -1.0, 1.0) * 0.012
+    let y = -0.172 - 0.30 * (half - 0.559) - std.f32.abs(std.f32.sin(a.walked * 4.8)) * 0.008 * gait + std.f32.sin(a.time * 1.3) * 0.0022 + 0.05 * doing - (1.0 - a.hand.up) * 0.34
+    let z = -0.52 - 0.10 * doing
+    let q = world.stood(v3(x, y, z)).about(v3(0.0, 0.0, 1.0), 0.20).about(v3(1.0, 0.0, 0.0), 0.34).about(v3(0.0, 1.0, 0.0), 0.16 + 0.38).about(v3(1.0, 0.0, 0.0), 0.34)
+    world.Pose { x: cam.right, y: cam.up, z: cam.ahead.mul(-1.0), at: cam.at }.with(q)
+}
+
+fn App.kitchen(a: App, mut s: Shot) {
+    let g = a.game
+    let (home, open) = a.welcome()
+    let wide = 1.30 * open
+    // it opens inwards to let people in, and outwards when he goes
+    let leaf = world.stood(v3(-3.02, 0.0, -5.65)).yaw(1.42 * world.smooth(0.0, 1.0, a.ajar) - wide)
+    s.thing(DOOR_LEAF, leaf, if home { -1.0 } else { 0.0 }, zero())
+    a.outdoors(mut s)
+    // the flame of the candle
+    let t = a.time
+    s.card(1.0, v3(-1.38, 1.022, -4.10), 0.017, 2.0, v3(5.2, 4.2, 2.6).mul(flicker(t, 0.10)), 0.0, 0.0, 1.0)
+    s.card(1.0, world.BENCH.add(v3(0.0, 0.004, 0.0)), 0.015, 1.8, v3(5.2, 3.6, 1.9).mul(flicker(t + 3.0, 0.08)), 0.0, 0.0, 2.0)
+    s.card(0.0, v3(-1.38, 1.02, -4.10), 0.20, 1.0, v3(0.050, 0.026, 0.009).mul(flicker(t, 0.16)), 0.0, 0.0, 0.0)
+    let gone = g.pod || g.won
+    if !gone || (a.act == "take" && a.act_t < 0.22) {
+        let k = if gone { 1.0 - a.act_t / 0.22 } else { 1.0 }
+        let beat = 0.95 + 0.05 * std.f32.sin(t * 2.2) * std.f32.sin(t * 5.1)
+        let at = world.stood(v3(-0.78, 0.838, -3.80)).about(v3(0.0, 0.0, 1.0), 1.5708).about(v3(0.0, 1.0, 0.0), 0.5)
+        s.thing(POD, world.Pose { at: at.at.add(v3(0.0, (1.0 - k) * 0.4, (1.0 - k) * 0.6)), ..at }, 3.0, v3(5.0, 1.5, 0.75).mul(beat))
+        s.light(glowing(v3(-0.78, 0.915, -3.80), v3(0.42, 0.13, 0.065).mul(beat), 0.04, 0.8), 1.0)
+    }
+    let boil = a.simmer()
+    if boil > 0.0 { s.steam(world.SPOUT, v3(0.12, 0.09, 0.03), 0.62, 0.11, 22, v3(0.46, 0.34, 0.24), 0.20 * boil, 0.52, t) }
+    if home { a.guests(mut s, world.clamp01(open)) }
+}
+
+/// The chimneys of the village, and whether there is a fire under each already.
+const HOMES: [(world.P3, bool); 25] = [
+    (world.P3 { x: 12.56, y: 4.55, z: -26.09 }, false)
+    (world.P3 { x: -14.43, y: 4.08, z: -30.28 }, true)
+    (world.P3 { x: -8.08, y: 1.41, z: -41.97 }, false)
+    (world.P3 { x: 19.41, y: 2.90, z: -43.25 }, true)
+    (world.P3 { x: -20.54, y: 1.00, z: -51.39 }, false)
+    (world.P3 { x: 5.92, y: -0.21, z: -47.52 }, false)
+    (world.P3 { x: 13.44, y: 0.81, z: -59.40 }, false)
+    (world.P3 { x: -32.92, y: -4.10, z: -61.29 }, false)
+    (world.P3 { x: 28.68, y: -0.91, z: -55.12 }, false)
+    (world.P3 { x: -5.46, y: -2.80, z: -84.93 }, false)
+    (world.P3 { x: 9.57, y: -1.26, z: -88.61 }, true)
+    (world.P3 { x: -18.44, y: -1.43, z: -91.10 }, false)
+    (world.P3 { x: 22.72, y: -2.59, z: -86.43 }, false)
+    (world.P3 { x: -32.75, y: -3.08, z: -100.19 }, true)
+    (world.P3 { x: 37.80, y: -2.01, z: -98.25 }, false)
+    (world.P3 { x: 1.50, y: -2.55, z: -106.77 }, false)
+    (world.P3 { x: -11.34, y: -2.00, z: -112.94 }, false)
+    (world.P3 { x: 15.57, y: -3.31, z: -114.61 }, false)
+    (world.P3 { x: -25.68, y: -3.42, z: -123.05 }, false)
+    (world.P3 { x: 29.87, y: -1.95, z: -124.41 }, false)
+    (world.P3 { x: -1.40, y: -3.20, z: -136.77 }, true)
+    (world.P3 { x: -44.79, y: -2.93, z: -125.18 }, false)
+    (world.P3 { x: 49.66, y: -2.73, z: -130.29 }, false)
+    (world.P3 { x: 13.82, y: -1.73, z: -146.59 }, false)
+    (world.P3 { x: -16.58, y: -3.08, z: -148.91 }, false)
+]
+/// The few with a fire left, as they look from up at the mine; the third is his own.
+fn below() -> [world.P3; 6] { [
+    v3(29.43, -39.78, 376.28)
+    v3(61.59, -40.97, 361.25)
+    v3(43.55, -37.50, 403.25)
+    v3(52.43, -45.12, 316.61)
+    v3(10.75, -46.93, 306.19)
+    v3(41.40, -47.01, 268.77)
+] }
+/// Down in the valley: smoke going straight up in the cold, and a little yellow light on the snow under it.
+fn App.valley(a: App, mut s: Shot) {
+    let t = a.time
+    for h in below() {
+        // there is a candle in his own window, but no fire
+        if h.z < 400.0 { s.steam(h, v3(1.6, 1.0, 0.4), 24.0, 3.4, 14, v3(0.20, 0.25, 0.30), 0.55, 0.030, t + h.x) }
+        let k = 0.86 + 0.14 * std.f32.sin(t * 1.9 + h.x)
+        s.card(0.0, h.add(v3(-0.4, -2.9, -4.4)), 6.0, 1.0, v3(0.30, 0.115, 0.030).mul(k), 0.0, 0.0, 0.0)
+        s.card(0.0, h.add(v3(-0.4, -2.9, -4.6)), 1.1, 1.3, v3(1.1, 0.46, 0.13).mul(k), 0.0, 0.0, 0.0)
+    }
+}
+/// What stirs outside: smoke where there is something to burn, the wizard's light up on the mountain, the lamp at the mine, and
+/// the mill, which turns again once the water has come down.
+fn App.outdoors(a: App, mut s: Shot) {
+    let g = a.game
+    let t = a.time
+    for h in HOMES { if h.1 || g.won { s.steam(h.0, v3(0.5, 0.2, 0.0), if g.won { 6.5 } else { 4.0 }, 1.3, if g.won { 9 } else { 6 }, v3(0.075, 0.095, 0.115), 0.34, 0.045, t + h.0.x) } }
+    if g.won { for h in HOMES { let k = 0.8 + 0.2 * std.f32.sin(t * 1.7 + h.0.x); s.card(0.0, h.0.add(v3(0.4, -2.9, 4.2)), 3.4, 1.0, v3(0.30, 0.125, 0.034).mul(k * world.smooth(18.0, 95.0, 0.0 - h.0.z)), 0.0, 0.0, 0.0) } }
+    if !g.won {
+        let beat = 0.85 + 0.15 * std.f32.sin(t * 0.9)
+        s.card(0.0, v3(-137.0, 99.0, -657.2), 44.0, 1.0, v3(0.010, 0.080, 0.110).mul(beat), 0.0, 0.0, 0.0)
+        s.card(0.0, v3(-137.0, 99.0, -657.2), 15.0, 1.6, v3(0.020, 0.170, 0.230).mul(beat), 0.0, 0.0, 0.0)
+    }
+    s.card(0.0, v3(-90.2, 38.7, -540.0), 4.2, 1.0, v3(1.1, 0.50, 0.15), 0.0, 0.0, 0.0)
+    s.put(MILL, world.stood(v3(7.15, -6.95, -60.6)).about(v3(0.0, 0.0, 1.0), if g.won && g.open { t * 0.62 } else { 0.13 }), 4.0, zero(), 0.0)
+}
+
+/// Everyone who came down the mountain, on the doorstep.
+fn App.guests(a: App, mut s: Shot, open: f32) {
+    let t = a.time
+    s.light(glowing(v3(-0.9, 3.6, -9.6), v3(4.0, 10.0, 12.5), 0.4, 0.3), open)
+    s.light(glowing(v3(-2.25, 1.95, -5.98), v3(0.50, 0.30, 0.17), 0.14, 0.0), open)
+    let up = v3(0.0, 1.0, 0.0)
+    let z = v3(0.0, 0.0, 1.0)
+    let her = world.stood(v3(-2.70, -0.11, -6.32)).yaw(0.30).about(z, std.f32.sin(t * 1.7) * 0.010)
+    s.thing(NELL, her, 1.0, zero())
+    s.thing(NELL_HEAD, her.with(world.stood(v3(0.0, 1.34, 0.0)).about(z, 0.13 + 0.03 * std.f32.sin(t * 0.8)).about(v3(1.0, 0.0, 0.0), -0.04 + 0.03 * std.f32.sin(t * 1.1)).about(up, 0.06 * std.f32.sin(t * 0.5))), 1.0, zero())
+    let wave = std.f32.max(std.f32.sin(t * 0.42), 0.0)
+    s.thing(NELL_ARM, her.with(world.stood(v3(0.175, 1.185, 0.0)).about(z, 0.20 * std.f32.sin(t * 7.0) * world.smooth(0.7, 0.9, wave) - 0.05)), 1.0, zero())
+    let lamp = her.with(world.stood(v3(-0.265, 1.150, 0.335)).about(z, 0.07 * std.f32.sin(t * 2.6)).about(v3(1.0, 0.0, 0.0), 0.05 * std.f32.sin(t * 2.1 + 1.0)))
+    let k = flicker(t, 0.10)
+    s.thing(LAMP, lamp, 1.0, v3(15.0, 7.4, 2.4).mul(k))
+    s.light(glowing(lamp.point(v3(0.0, -0.37, 0.0)), v3(1.10, 0.56, 0.21).mul(k), 0.03, 0.6), open)
+    for c in CREW {
+        let step = std.f32.sin(t * 5.2 + c.beat) * (0.35 + 0.65 * world.smooth(-0.3, 0.6, std.f32.sin(t * 0.6 + c.beat)))
+        let him = world.stood(c.at.add(v3(0.0, std.f32.max(step, 0.0) * 0.030, 0.0))).yaw(c.yaw).about(z, 0.045 * step).sized(c.size, c.size, c.size)
+        s.thing(DWARF + c.pose, him, 2.0, zero())
+        for q in [-1.0f32, 1.0] { s.put(JET, him.with(world.stood(v3(0.050 * q, 0.984, 0.158))), 2.0, zero(), 0.0) }
+    }
+}
+@derive(Copy)
+struct Guest { at: world.P3, yaw: f32, size: f32, pose: f32, beat: f32 }
+const CREW: [Guest; 4] = [
+    Guest { at: world.P3 { x: -3.32, y: 0.09, z: -6.72 }, yaw: 0.46, size: 1.0, pose: 1.0, beat: 0.0 }
+    Guest { at: world.P3 { x: -2.44, y: -0.03, z: -7.02 }, yaw: 0.16, size: 0.96, pose: 0.0, beat: 1.9 }
+    Guest { at: world.P3 { x: -3.52, y: 0.22, z: -7.95 }, yaw: 0.34, size: 1.04, pose: 2.0, beat: 3.4 }
+    Guest { at: world.P3 { x: -2.86, y: 0.02, z: -8.35 }, yaw: 0.22, size: 1.02, pose: 0.0, beat: 5.0 }
+]
+
+fn App.floodgate(a: App, mut s: Shot) {
+    let g = a.game
+    let z = v3(0.0, 0.0, 1.0)
+    let (lift, turn) = a.gear()
+    let shudder = if a.act == "gate" && a.act_t < 2.8 { std.f32.sin(a.time * 60.0) * 0.004 * world.smooth(2.8, 2.0, a.act_t) } else { 0.0 }
+    s.thing(PLATE, world.stood(v3(world.GATE_X + shudder, 0.32 + lift, world.GATE_Z)), 0.0, zero())
+    let hub = world.stood(world.WHEEL).about(z, turn)
+    s.thing(WHEEL_IRON, hub, 1.0, zero())
+    let melt = if a.act == "thaw" && g.thawed { world.smooth(0.25, 1.7, a.act_t) } else if g.thawed { 1.0 } else { 0.0 }
+    if melt < 1.0 { let k = 1.0 - melt * 0.92; s.thing(RIME, world.stood(world.WHEEL.add(v3(0.23, 0.12 - 0.10 * melt, -0.03))).sized(k, k, k), 1.0, zero()) }
+    if melt > 0.0 && a.act == "thaw" && a.act_t < 3.4 {
+        s.steam(world.WHEEL.add(v3(0.2, 0.1, 0.1)), v3(0.0, 0.05, 0.12), 0.8, 0.30, 18, v3(0.34, 0.38, 0.40), 0.22 * world.smooth(3.4, 1.8, a.act_t), 0.55, a.time)
+        for i in 0..26u64 { let q = a.act_t * 1.2 - hash(i) * 1.6; if q > 0.0 && q < 0.6 { s.card(0.0, world.WHEEL.add(v3(0.08 + 0.34 * hash(i * 3), 0.05 - 4.9 * q * q * 0.6, 0.10)), 0.008, 2.2, v3(0.30, 0.52, 0.60), 0.0, 0.0, 0.0) } }
+    }
+    if g.wedged && (!g.open || a.act == "gate" && a.act_t < 3.2) {
+        let slide = if a.act == "wedge" { 1.0 - world.smooth(0.0, 0.45, a.act_t) } else { 0.0 }
+        s.thing(SWORD, hub.with(world.stood(v3(-0.22, -0.52 - 0.5 * slide, 0.055 + 0.25 * slide)).about(z, -0.42)), 1.0, zero())
+    }
+    // cold air pours through once it is up
+    if g.open { s.steam(v3(world.GATE_X, 0.25, world.GATE_Z - 0.3), v3(0.0, 0.05, 2.4), 0.25, 0.70, 12, v3(0.12, 0.22, 0.27), 0.05, 0.16, a.time) }
+}
+
+fn App.cavern(a: App, mut s: Shot, cam: pano.Camera) {
+    let g = a.game
+    let t = a.time
+    for i in 0..6u64 { s.thing(DWARF + FALLEN[i].1, lay(i), 1.0 + i.to_f32(), zero()) }
+    let spent = Mien { yaw: a.mien.yaw, look: a.mien.look, bob: -0.10, tilt: 0.16, melt: 1.0, glow: 0.0, peer: 0.3, aim: 0.0 }
+    let m = if a.gone() { spent } else { a.mien }
+    let base = wizard_base(m)
+    let none = zero()
+    s.thing(ROBE, base, 0.0, none)
+    let neck = v3(0.0, 0.42, 0.0)
+    let nod = world.stood(none).about(v3(1.0, 0.0, 0.0), 0.16 + 0.22 * m.peer).about(v3(0.0, 1.0, 0.0), 0.10 * m.peer)
+    let head = base.with(world.Pose { at: neck.sub(nod.vector(neck)), ..nod })
+    s.thing(HAT, head, 0.0, none)
+    s.thing(FACE_, head, 0.0, none)
+    s.thing(BROWS, head, 0.0, none)
+    s.thing(BEARD, base.with(world.stood(none).about(v3(1.0, 0.0, 0.0), 0.02 * std.f32.sin(t * 1.3))), 0.0, none)
+    let left = wizard_arm(m, base)
+    let right = base.with(swing(v3(0.10, 0.34, 0.0), 0.35 * m.aim, 0.25 * m.aim))
+    for p in [SLEEVE_L, HAND_L, STAFF] { s.thing(p, left, 0.0, none) }
+    for p in [SLEEVE_R, HAND_R] { s.thing(p, right, 0.0, none) }
+    let stone = left.with(world.stood(STONE_AT))
+    s.thing(CROWN, stone, 0.0, v3(0.50, 0.07, 0.44).mul(m.glow))
+    s.put(ORB, stone, 0.0, v3(2.6, 0.42, 2.3).mul(m.glow), 0.0)
+    for x in [0.0245f32, -0.0245] {
+        let e = head.point(v3(-0.004 + x, 0.548 + 0.0095, 0.040 + 0.0665))
+        s.put(EYE, world.aimed(e, e.sub(m.look.sub(e))), 0.0, none, 0.0)
+    }
+    if a.toss >= 0.0 || a.film == "throw" {
+        // over and over, trailing sparks
+        let gone = if a.toss >= 0.0 { a.toss } else { TOSS + a.film_t }
+        let k = world.clamp01(gone / 0.62)
+        let to = wizard_home().add(v3(0.30, 0.02, 0.30))
+        let at = arc(a.tossed, to, k)
+        s.thing(POD, world.stood(at).about(v3(0.3, 0.2, 1.0), gone * 13.0).about(v3(1.0, 0.0, 0.0), 0.8 + gone * 5.0), -1.0, v3(7.0, 2.5, 1.25))
+        s.light(glowing(at, v3(3.4, 1.7, 0.95), 0.05, 0.8), 1.0)
+        s.card(0.0, at, 0.34, 1.0, v3(0.34, 0.15, 0.06), 0.0, 0.0, 0.0)
+        for i in 0..26u64 { let back = k - 0.30 * hash(i * 3); if back > 0.0 { let p = arc(a.tossed, to, back); s.card(0.0, p.add(v3((hash(i * 5) - 0.5) * 0.12, (hash(i * 7) - 0.7) * 0.16, (hash(i * 11) - 0.5) * 0.12)), 0.008, 1.0, v3(2.6, 1.1, 0.30).mul(1.0 - (k - back) / 0.30), 0.0, 0.0, 0.0) } }
+    }
+    if a.gone() {
+        // the roof lets go of its water, and what is left of him runs down the pillar
+        for i in 0..70u64 {
+            let q = std.f32.fract(hash(i * 11) + t * (0.42 + 0.3 * hash(i * 13)))
+            s.card(0.0, v3(world.PILLAR.x - 2.5 + 8.5 * hash(i * 17), 7.0 - q * q * 9.5, world.PILLAR.z - 6.5 + 9.0 * hash(i * 19)), 0.007, 2.0 + 9.0 * q, v3(0.16, 0.30, 0.36), 0.0, 0.0, 0.0)
+        }
+        for i in 0..90u64 {
+            let r0 = hash(i * 3 + 1) * std.f32.TAU
+            let q = std.f32.fract(hash(i * 5 + 2) + t * (0.30 + 0.35 * hash(i * 7)))
+            let r = 0.66 + 0.58 * q + 0.06 * hash(i)
+            s.card(0.0, v3(world.PILLAR.x + std.f32.cos(r0) * r, 1.30 - 1.75 * q, world.PILLAR.z + std.f32.sin(r0) * r), 0.010, 1.8, v3(0.20, 0.42, 0.50).mul(0.5 + 0.5 * std.f32.sin(t * 9.0 + i.to_f32())), 0.0, 0.0, 0.0)
+        }
+        s.steam(world.PILLAR.add(v3(0.0, 1.9, 0.0)), v3(0.1, 0.1, 0.1), 1.6, 0.7, 16, v3(0.10, 0.17, 0.20), 0.08, 0.16, t)
+        // and down in the crack where the pod went, the furnace
+        let lit = flicker(t * 0.8, 0.24)
+        s.light(glowing(world.CLEFT.add(v3(0.0, -0.12, 0.0)), v3(3.4, 1.25, 0.30).mul(lit), 0.10, 0.5), 1.0)
+        for i in 0..9u64 { let q = (i.to_f32() - 4.0) * 0.20; s.card(0.0, world.CLEFT.add(v3(-0.16 * q, -0.22, q)), 0.16, 1.0, v3(1.5, 0.52, 0.11).mul(lit * (1.0 - 0.18 * std.f32.abs(q))), 0.0, 0.0, 0.0) }
+        for i in 0..34u64 {
+            let q = std.f32.fract(hash(i * 5 + 3) + t * (0.16 + 0.2 * hash(i * 7 + 1)))
+            let z = (hash(i * 3 + 2) - 0.5) * 1.5
+            s.card(0.0, world.CLEFT.add(v3(-0.16 * z + 0.18 * std.f32.sin(q * 7.0 + i.to_f32()) * q, -0.2 + 2.1 * q, z)), 0.007, 1.0, v3(2.6, 0.95, 0.20).mul((1.0 - q) * (1.0 - q)), 0.0, 0.0, 0.0)
+        }
+        s.steam(world.CLEFT.add(v3(0.0, 0.0, 0.0)), v3(0.05, 0.0, 0.05), 1.5, 0.5, 14, v3(0.34, 0.22, 0.16), 0.08, 0.22, t)
+        return
+    }
+    if a.act == "strike" { a.stricken(mut s, cam, head.point(v3(0.0, 0.47, 0.15))) }
+    // the stone burns, and cold falls from him
+    let at = stone.at
+    let q = m.glow
+    s.card(0.0, at, 0.16 + 0.07 * std.f32.min(q, 5.0), 1.0, v3(0.40, 0.07, 0.36).mul(q), 0.0, 0.0, 0.0)
+    s.card(0.0, at, 0.7 + 0.25 * std.f32.min(q, 5.0), 1.0, v3(0.045, 0.008, 0.042).mul(q), 0.0, 0.0, 0.0)
+    s.steam(base.at.add(v3(0.0, -0.62, 0.0)), v3(0.0, -0.1, 0.0), -0.95, 0.55, 16, v3(0.10, 0.20, 0.27), 0.10, 0.17, t)
+    let d = g.duel
+    // sparks gather in the stone as he charges it
+    if d.phase == story.Phase.Charge || d.phase == story.Phase.Rapid {
+        for i in 0..36u64 {
+            let k = std.f32.fract(hash(i * 3) + t * (0.8 + 0.5 * hash(i * 7)))
+            let r1 = hash(i * 5) * std.f32.TAU + t * 1.4
+            let r = (1.0 - k) * (0.5 + 0.7 * hash(i * 9))
+            s.card(0.0, at.add(v3(std.f32.cos(r1) * r, (hash(i * 13) - 0.5) * 1.3 * (1.0 - k), std.f32.sin(r1) * r)), 0.010, 1.0, v3(1.5, 0.35, 1.5).mul(k * q * 0.5), 0.0, 0.0, 0.0)
+        }
+    }
+    // before it goes, a thread of light finds out where it is going
+    if d.phase == story.Phase.Rapid && a.u >= 1.0 && g.stand != story.COVER {
+        let k = world.clamp01(d.t / g.rapid())
+        let to = eye_low(cam)
+        let reach = world.smooth(0.0, 0.5, k)
+        for i in 0..90u64 {
+            let u = std.f32.fract(hash(i * 3) + t * 0.9)
+            if u > reach { continue }
+            let p = world.P3.lerp(at, to, u)
+            let w = 0.05 * (1.0 - u) + 0.012
+            s.card(0.0, p.add(v3((hash(i * 5) - 0.5) * w, (hash(i * 7) - 0.5) * w, (hash(i * 11) - 0.5) * w)), 0.012 + 0.010 * (1.0 - u), 1.0, v3(1.7, 0.30, 1.5).mul(0.25 + 0.9 * k), 0.0, 0.0, 0.0)
+        }
+    }
+    let flying = d.phase == story.Phase.Bolt
+    if flying || (a.bolt >= 0.0 && a.bolt < 0.75) {
+        let dead = a.died >= 0.0
+        let to = if dead { cam.at.add(cam.ahead.mul(0.42)).add(cam.up.mul(-0.10)) } else if a.crack >= 0.0 { a.strike } else if g.stand == story.DOOR { ARCH } else { a.struck(at) }
+        let part = if flying { world.clamp01(d.t / 0.30) } else { 1.0 }
+        let k = if flying { 0.9f32 } else { (1.0 - a.bolt / 0.75) * (0.75 + 0.5 * hash(a.tick / 3)) }
+        s.strand(at, to, cam.at, part, k, a.tick / 3 * 7919)
+        if k > 0.4 { s.strand(at, to, cam.at, part, k * 0.6, a.tick / 3 * 7919 + 55) }
+        let tip = world.P3.lerp(at, to, part)
+        s.light(glowing(tip.add(at.sub(tip).unit().mul(0.35)), v3(9.0, 15.0, 24.0).mul(k), 0.10, 0.6), 1.0)
+        s.card(0.0, tip, if dead { 0.10 } else { 0.6 }, 1.0, v3(0.8, 1.2, 1.9).mul(k), 0.0, 0.0, 0.0)
+    }
+    if a.crack >= 0.0 {
+        let k = a.crack
+        for i in 0..80u64 {
+            let r1 = hash(i * 3) * std.f32.TAU
+            let v = 0.8 + 3.0 * hash(i * 7 + 2)
+            let p = v3(a.strike.x + std.f32.cos(r1) * v * k, a.strike.y + (hash(i * 5 + 1) * 2.4 - 0.3) * v * k - 4.4 * k * k, a.strike.z + std.f32.sin(r1) * v * k)
+            s.card(0.0, p, 0.010 + 0.018 * hash(i * 11), 1.0 + hash(i) * 1.5, v3(0.55, 0.95, 1.20).mul(world.clamp01(1.0 - k / 1.7)), 0.0, hash(i) * 6.0 + k * 9.0, 0.0)
+        }
+        for i in 0..12u64 { let r1 = hash(i * 23) * std.f32.TAU; let r = 0.35 + k * (0.6 + hash(i * 29)); s.card(2.0, a.strike.add(v3(std.f32.cos(r1) * r, 0.15 + 0.4 * hash(i * 31) * k, std.f32.sin(r1) * r)), 0.25 + 0.6 * k, 1.0, v3(0.30, 0.46, 0.55), 0.30 * world.clamp01(1.0 - k / 1.6), r1, hash(i)) }
+    }
+}
+
+/// The way of something thrown.
+fn arc(from: world.P3, to: world.P3, k: f32) -> world.P3 { world.P3.lerp(from, to, k).add(v3(0.0, 0.55 * k * (1.0 - k), 0.0)) }
+/// Just under his chin, where a bolt is meant for.
+fn eye_low(cam: pano.Camera) -> world.P3 { cam.at.add(cam.up.mul(-0.22)) }
+/// Where it goes when he is in the doorway: into the arch over it.
+const ARCH: world.P3 = world.P3 { x: 7.45, y: 5.35, z: -15.6 }
+/// Where a bolt meets the ice he is hiding behind.
+fn App.struck(a: App, from: world.P3) -> world.P3 {
+    let me = v3(a.pos.x, a.pos.y + 0.12, a.pos.z)
+    let l = std.f32.max(level(from, me), 0.5)
+    world.P3.lerp(me, from, std.f32.min(1.05 / l, 0.6))
+}
+
+/// Where each of them lies, and which of the three he is.
+const FALLEN: [(world.P3, f32, world.P3, f32, f32); 6] = [
+    (world.P3 { x: 0.98, y: 0.02, z: -8.9 }, 0.0, world.P3 { x: -1.0, y: -0.06, z: 0.12 }, 0.5, 1.08)
+    (world.P3 { x: 3.55, y: 1.33, z: -12.4 }, 1.0, world.P3 { x: 1.0, y: 0.04, z: -0.10 }, -0.3, 1.0)
+    (world.P3 { x: 0.72, y: -0.10, z: -5.75 }, 2.0, world.P3 { x: 1.0, y: 0.16, z: -0.30 }, 0.2, 1.0)
+    (world.P3 { x: 2.55, y: 0.44, z: -8.05 }, 1.0, world.P3 { x: 0.45, y: 0.30, z: -1.0 }, 0.9, 0.95)
+    (world.P3 { x: 4.35, y: 1.20, z: -10.9 }, 0.0, world.P3 { x: 0.35, y: 0.24, z: -1.0 }, -0.7, 0.95)
+    (world.P3 { x: 7.0, y: 2.50, z: -15.2 }, 2.0, world.P3 { x: 1.0, y: 0.03, z: 0.05 }, 0.3, 1.0)
+]
+fn lay(i: u64) -> world.Pose {
+    let f = FALLEN[i]
+    let ground = world.cavern_ground(f.0.x + f.2.x * 0.5, f.0.z + f.2.z * 0.5)
+    let along = f.2.unit()
+    let side = v3(0.0, 1.0, 0.0).cross(along).unit()
+    let face = along.cross(side).mul(-1.0)
+    let c = std.f32.cos(f.3)
+    let n = std.f32.sin(f.3)
+    let z = face.mul(c).add(side.mul(n))
+    let x = along.cross(z)
+    world.Pose { x: x.mul(f.4), y: along.mul(f.4), z: z.mul(f.4), at: v3(f.0.x, ground + 0.13, f.0.z) }
+}
+
+/// The terminal's picture for the page to stand up: for each dot its colour and whose it is, and one over its distance.
+pub fn App.page_now(mut a: App, mut out: [f32]) {
+    if a.u <= 0.0 || a.u >= 1.0 { return }
+    a.compose()
+    let n = tui.WIDE * tui.HIGH
+    if out.len() < n * 2 { return }
+    for i in 0..n { out[i * 2] = a.page.dots[i].to_f32() + 4.0 * a.page.who[i].to_f32(); out[i * 2 + 1] = a.page.near[i] }
+}

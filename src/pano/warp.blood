@@ -1,0 +1,1191 @@
+/// Looks around, and walks between, captured places. No GPU: every pixel is looked up by the CPU.
+///
+/// Everything the nearest place saw is first thrown onto a coarse map of the screen, which says about how far away things
+/// are in every part of it. The exact distance is then worked out at the corners of a grid, from the place's own distances.
+/// Where the corners of a square agree it is filled by stepping along the picture; only squares with an edge running through
+/// them are worked out pixel by pixel. What the nearest place could not see is asked of the next nearest, and what neither
+/// saw is filled from whatever lies behind.
+namespace pano
+
+const CELL: u64 = 8
+/// Pixels to a square of the coarse map.
+const PART: u64 = 4
+const NOWHERE: f32 = 1000000.0
+/// How far away the sky is taken to be.
+const SKY: f32 = 900.0
+
+/// A pinhole. `sx` and `sy` are metres per pixel one metre ahead; `cx`, `cy` is the pixel it points at.
+@derive(Copy)
+pub struct Camera {
+    at: world.P3
+    right: world.P3
+    up: world.P3
+    ahead: world.P3
+    sx: f32
+    sy: f32
+    cx: f32
+    cy: f32
+}
+
+/// Yaw 0 looks down -z and grows to the right. `fov` is the height of the view, in radians.
+pub fn camera(at: world.P3, yaw: f32, pitch: f32, roll: f32, fov: f32, wide: u64, high: u64) -> Camera {
+    let px = 2.0 * std.f32.tan(fov * 0.5) / high.to_f32()
+    lens(at, yaw, pitch, roll, px, px, wide.to_f32() * 0.5, high.to_f32() * 0.5)
+}
+pub fn lens(at: world.P3, yaw: f32, pitch: f32, roll: f32, sx: f32, sy: f32, cx: f32, cy: f32) -> Camera {
+    let ys = std.f32.sin(yaw)
+    let yc = std.f32.cos(yaw)
+    let ps = std.f32.sin(pitch)
+    let pc = std.f32.cos(pitch)
+    let ahead = world.p3(ys * pc, ps, -yc * pc)
+    let r0 = world.p3(yc, 0.0, ys)
+    let u0 = world.p3(-ys * ps, pc, yc * ps)
+    let c = std.f32.cos(roll)
+    let s = std.f32.sin(roll)
+    Camera { at, ahead, right: world.P3.add(world.P3.mul(r0, c), world.P3.mul(u0, s)), up: world.P3.sub(world.P3.mul(u0, c), world.P3.mul(r0, s)), sx, sy, cx, cy }
+}
+fn Camera.turned(c: Camera, yaw: f32) -> Camera {
+    Camera { right: world.into_cube(c.right, yaw), up: world.into_cube(c.up, yaw), ahead: world.into_cube(c.ahead, yaw), ..c }
+}
+/// Where a point lands: pixel x, y and distance ahead (negative behind).
+pub fn Camera.project(c: Camera, p: world.P3) -> world.P3 {
+    let d = world.P3.sub(p, c.at)
+    let z = world.P3.dot(d, c.ahead)
+    let k = 1.0 / (if z > 0.01 { z } else { 0.01 })
+    world.p3(c.cx + world.P3.dot(d, c.right) * k / c.sx, c.cy - world.P3.dot(d, c.up) * k / c.sy, z)
+}
+
+/// The extra lights: how strong each is now, and its colour, in 8.8 fixed point per channel. Where things are `dyed`, how a thing
+/// takes the light depends on its colour.
+@derive(Copy)
+pub struct Lamps { on: bool = false, dyed: bool = false, pr: u32 = 0, pg: u32 = 0, pb: u32 = 0, fr: u32 = 0, fg: u32 = 0, fb: u32 = 0 }
+
+pub fn lamps(pod: world.P3, flare: world.P3) -> Lamps {
+    let q = Lamps {
+        pr: (pod.x * 256.0).to_u32(), pg: (pod.y * 256.0).to_u32(), pb: (pod.z * 256.0).to_u32()
+        fr: (flare.x * 256.0).to_u32(), fg: (flare.y * 256.0).to_u32(), fb: (flare.z * 256.0).to_u32()
+    }
+    q.on = q.pr + q.pg + q.pb + q.fr + q.fg + q.fb > 0
+    q
+}
+
+@derive(Copy)
+struct Hit { t: f32, face: u64, u: f32, v: f32, sure: bool, clean: bool = true }
+
+/// The nearest and the farthest thing thrown onto each square of the screen.
+struct Field { lo: Vec<f32> = [], hi: Vec<f32> = [] }
+
+pub struct Warp {
+    /// Around edges, how many pixels across and down are taken to be equally far away: 1, or 2 while everything moves. Their
+    /// colours are still looked up one by one.
+    grain: u64 = 1
+    grid: Vec<Hit> = []
+    first: Field = Field {}
+    second: Field = Field {}
+    /// The picture by its own light, and how much light from each of the two lamps every pixel would get. They stay good for as
+    /// long as nothing moves: then only the lamps have to be added again.
+    base: Vec<u32> = []
+    shine: Vec<u32> = []
+    /// Distances as they were before anything was stood in front.
+    deep: Vec<f32> = []
+    kept: bool = false
+    /// Pixels that the nearest place could not see, and those that no place did.
+    lost: Vec<u32> = []
+    made_up: Vec<u32> = []
+    /// Squares of the grid with an edge in them, the pixels along those edges, what they are to become, and which they are.
+    rough: Vec<u32> = []
+    rim: Vec<u32> = []
+    toned: Vec<u32> = []
+    marked: Vec<u8> = []
+    /// Which place a pixel was borrowed from: 1 for the second nearest, from 2 on the other four. And for every column how
+    /// much red, green and blue what was borrowed there was last given, and the row that was in.
+    whose: Vec<u8> = []
+    given: Vec<i32> = []
+    /// For every column, the row of the next pixel down that is known.
+    below: Vec<u32> = []
+    /// Distance of every pixel, for sprites, dust and the wave of the shift.
+    far: Vec<f32> = []
+    /// Square roots, for adding light to a finished picture: index is a sum of squared bytes over sixteen.
+    root: Vec<u8> = []
+}
+
+/// The eye among the axes of its own view, and how that view lies on the screen.
+@derive(Copy)
+struct Pin { ox: f32, oy: f32, oz: f32, ix: f32, iy: f32, cx: f32, cy: f32, w: f32, h: f32 }
+
+/// Throws one speck onto the map: `v` is its direction among the axes of the view, `q` how far along that.
+@inline
+@overflow(wrap)
+fn Field.throw(mut f: Field, v: world.P3, q: f32, p: Pin, broad: f32, size: f32, cw: u64, ch: u64) {
+    let zc = v.z * q - p.oz
+    if zc < 0.05 { return }
+    let iz = 1.0 / zc
+    let xc = v.x * q - p.ox
+    let yc = v.y * q - p.oy
+    let px = p.cx + xc * iz * p.ix
+    let py = p.cy - yc * iz * p.iy
+    // half a speck and a little, as large as it looks from here
+    let half = broad * iz * size
+    let hx = std.f32.min(half * p.ix + 0.6, 24.0)
+    let hy = std.f32.min(half * p.iy + 0.6, 24.0)
+    if px + hx < 0.0 || py + hy < 0.0 || px - hx >= p.w || py - hy >= p.h { return }
+    let t = std.f32.sqrt(xc * xc + yc * yc + zc * zc)
+    let part = 1.0 / PART.to_f32()
+    let x0 = (std.f32.max(px - hx, 0.0) * part).to_u64()
+    let x1 = std.num.min(((px + hx) * part).to_u64(), cw - 1)
+    let y1 = std.num.min(((py + hy) * part).to_u64(), ch - 1)
+    let yy = (std.f32.max(py - hy, 0.0) * part).to_u64()
+    while yy <= y1 {
+        let at = yy * cw + x0
+        let to = yy * cw + x1
+        while at <= to {
+            if t < f.lo[at] { f.lo[at] = t }
+            if t > f.hi[at] { f.hi[at] = t }
+            at += 1
+        }
+        yy += 1
+    }
+}
+
+/// Throws everything a place saw onto the screen. `o` is the eye and `cam` its camera, both as the place sees them.
+@overflow(wrap)
+fn Field.cast(mut f: Field, node: Node, o: world.P3, cam: Camera, wide: u64, high: u64) {
+    let cw = wide / PART + 1
+    let ch = high / PART + 1
+    if f.lo.len() != cw * ch { f.lo = Vec.filled<f32>(cw * ch, NOWHERE); f.hi = Vec.filled<f32>(cw * ch, 0.0) } else { for i in 0..cw * ch { f.lo[i] = NOWHERE; f.hi[i] = 0.0 } }
+    let m = node.m
+    let lows = m * m * 6
+    let edges = lows + TILES * TILES * 6
+    if m < TILES || node.depth.len() < edges { return }
+    let reach = world.P3.length(o)
+    // how far from the middle of the view its farthest corner is
+    let open: f32 = 0.0
+    for q in 0..4u64 {
+        let x = ((if q % 2 == 0 { 0.0 } else { wide.to_f32() }) - cam.cx) * cam.sx
+        let y = (cam.cy - (if q < 2 { 0.0 } else { high.to_f32() })) * cam.sy
+        open = std.f32.max(open, std.f32.atan2(std.f32.sqrt(x * x + y * y), 1.0))
+    }
+    // nearer than this it matters from where a thing was seen
+    let near = reach * 8.0
+    let ox = world.P3.dot(o, cam.right)
+    let oy = world.P3.dot(o, cam.up)
+    let oz = world.P3.dot(o, cam.ahead)
+    let ix = 1.0 / cam.sx
+    let iy = 1.0 / cam.sy
+    let step = 2.0 / m.to_f32()
+    let k = m / TILES
+    // where specks are finer than the map one in four is enough: one with an edge about it stands for what is on either side
+    let sparse = step * ix < PART.to_f32() * 1.05
+    let by: u64 = if sparse { 2 } else { 1 }
+    let size: f32 = if sparse { 1.15 } else { 0.55 }
+    let p = Pin { ox, oy, oz, ix, iy, cx: cam.cx, cy: cam.cy, w: wide.to_f32(), h: high.to_f32() }
+    let depth: [f32] = node.depth.view_of()
+    for face in 0..6u64 {
+        let d = world.FACE_DIR[face]
+        let r = world.FACE_RIGHT[face]
+        let u = world.FACE_UP[face]
+        let dx = world.P3.dot(d, cam.right)
+        let dy = world.P3.dot(d, cam.up)
+        let dz = world.P3.dot(d, cam.ahead)
+        let rx = world.P3.dot(r, cam.right)
+        let ry = world.P3.dot(r, cam.up)
+        let rz = world.P3.dot(r, cam.ahead)
+        let ux = world.P3.dot(u, cam.right)
+        let uy = world.P3.dot(u, cam.up)
+        let uz = world.P3.dot(u, cam.ahead)
+        for ty in 0..TILES { for tx in 0..TILES {
+            let low = node.depth[lows + (face * TILES + ty) * TILES + tx]
+            if low > reach * 1.02 {
+                let a = (tx.to_f32() + 0.5) / 8.0 - 1.0
+                let b = (ty.to_f32() + 0.5) / 8.0 - 1.0
+                let limit = open + 0.10 + std.f32.atan2(reach, std.f32.sqrt(low * low - reach * reach))
+                if limit < 3.1 && (dz + rz * a - uz * b) / std.f32.sqrt(1.0 + a * a + b * b) < std.f32.cos(limit) { continue }
+            }
+            let y = (ty * k + by - 1) / by * by
+            let y_to = if ty == TILES - 1 { m } else { (ty + 1) * k }
+            let x_from = (tx * k + by - 1) / by * by
+            let x_to = if tx == TILES - 1 { m } else { (tx + 1) * k }
+            while y < y_to {
+                let b = (y.to_f32() + 0.5) * step - 1.0
+                let bx = dx - ux * b
+                let by_ = dy - uy * b
+                let bz = dz - uz * b
+                let bb = 1.0 + b * b
+                let row = (face * m + y) * m
+                let x = x_from
+                while x < x_to {
+                    let z = depth[row + x]
+                    let a = (x.to_f32() + 0.5) * step - 1.0
+                    let v = world.p3(bx + rx * a, by_ + ry * a, bz + rz * a)
+                    let k = 1.0 / std.f32.sqrt(bb + a * a)
+                    let next: f32 = 0.0
+                    if z < 0.0 {
+                        let e = edges + (0.0 - z).to_u64() * 4
+                        z = depth[e - 2]
+                        // its own side, and the other
+                        if sparse { next = if z == depth[e - 4] { depth[e - 3] } else { depth[e - 4] } }
+                    }
+                    let wide_as = z * k * step
+                    if z < near {
+                        // specks of a side that runs away from the place lie farther apart than they are large
+                        let l = if x + 1 < m { depth[row + x + 1] } else { z }
+                        let u = if y + 1 < m { depth[row + x + m] } else { z }
+                        wide_as += std.f32.min(std.f32.max(if l > 0.0 { std.f32.abs(l - z) } else { 0.0 }, if u > 0.0 { std.f32.abs(u - z) } else { 0.0 }), 0.4) * std.f32.min(reach / z * 2.0, 1.0)
+                    }
+                    f.throw(v, z * k, p, wide_as, size, cw, ch)
+                    if next > 0.0 { f.throw(v, next * k, p, next * k * step, size, cw, ch) }
+                    x += by
+                }
+                y += by
+            }
+        } }
+    }
+}
+
+/// The distances worth trying around a square of the coarse map, nearest first. What was thrown on the square itself says how
+/// near and how far it can be; its neighbours, what else there is in between.
+@overflow(wrap)
+fn Field.around(f: Field, cx: u64, cy: u64, cw: u64, ch: u64, mut out: [f32; 5]) -> u64 {
+    let x0 = if cx > 0 { cx - 1 } else { 0 }
+    let y0 = if cy > 0 { cy - 1 } else { 0 }
+    let x1 = std.num.min(cx + 1, cw - 1)
+    let y1 = std.num.min(cy + 1, ch - 1)
+    let n: u64 = 0
+    let own = f.lo[cy * cw + cx]
+    let past: f32 = if own < NOWHERE { own * 0.96 } else { 0.0 }
+    let last: f32 = if own < NOWHERE { f.hi[cy * cw + cx] * 1.04 } else { NOWHERE }
+    while n < 5 {
+        let next = NOWHERE
+        for y in y0..y1 + 1 { for x in x0..x1 + 1 {
+            let a = f.lo[y * cw + x]
+            let b = f.hi[y * cw + x]
+            if a > past && a < next { next = a }
+            if b > past && b < next { next = b }
+        } }
+        if next >= last { break }
+        out[n] = next
+        n += 1
+        past = next * 1.07
+    }
+    n
+}
+
+/// One place and where the eye is in it.
+@derive(Copy)
+struct Seat { o: world.P3, reach: f32 }
+
+fn seat_in(node: Node, eye: Camera) -> Seat {
+    let o = world.into_cube(world.P3.sub(eye.at, node.at), node.yaw)
+    Seat { o, reach: world.P3.length(o) }
+}
+
+/// Works out exactly where the ray `d` meets what the place saw, given that it is about `guess` away. Not sure means it does
+/// not meet anything there; not clean, that the picture there has some of the colour of something nearer, which seen from
+/// here has moved away from it.
+@overflow(wrap)
+fn settle(depth: [f32], m: u64, seat: Seat, d: world.P3, guess: f32) -> Hit {
+    let o = seat.o
+    let along = world.P3.dot(o, d)
+    let less = along * along - seat.reach * seat.reach
+    let t = guess
+    let was = guess
+    let gap: f32 = 0.0
+    for n in 0..5u64 {
+        let q = world.p3(o.x + d.x * t, o.y + d.y * t, o.z + d.z * t)
+        let r = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z)
+        let s = spot(q.x, q.y, q.z)
+        let far = deep_at(depth, m, s)
+        let z = std.f32.abs(far)
+        let e = z - r
+        // where the ray is as far from the place as what it saw in this direction
+        let g = less + z * z
+        if g <= 0.0 { break }
+        let next = std.f32.sqrt(g) - along
+        if n > 0 && gap != e {
+            // two tries say how the distance changes along the ray
+            let better = t - e * (t - was) / (e - gap)
+            if std.f32.abs(better - t) < std.f32.abs(next - t) * 3.0 { next = better }
+        }
+        if next < guess * 0.84 || next > guess * 1.19 { break }
+        if std.f32.abs(e) < 0.004 + r * 0.015 {
+            // a step as small as this one needs no checking
+            let clean = (far > 0.0 || (1.0 / near_side(depth, m, s) - 1.0 / z) * seat.reach * m.to_f32() < 2.0) && (next < SKY * 0.5 || !veiled(depth, m, seat, d))
+            let p = spot(o.x + d.x * next, o.y + d.y * next, o.z + d.z * next)
+            return Hit { t: next, face: p.face, u: p.u, v: p.v, sure: true, clean }
+        }
+        was = t
+        gap = e
+        t = next
+    }
+    Hit { t: guess, face: 0, u: 0.5, v: 0.5, sure: false }
+}
+
+/// Whether the way from the eye to the sky passes behind something the place could not see past. Then there may well be a wall
+/// there that it knows nothing of.
+@overflow(wrap)
+fn veiled(depth: [f32], m: u64, seat: Seat, d: world.P3) -> bool {
+    if seat.reach < 0.01 { return false }
+    let o = seat.o
+    let k = TILES.to_f32()
+    let along: f32 = 0.5
+    for _ in 0..12u64 {
+        let q = world.p3(o.x + d.x * along, o.y + d.y * along, o.z + d.z * along)
+        let r = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z) * 0.93
+        let s = spot(q.x, q.y, q.z)
+        let low = depth[m * m * 6 + (s.face * TILES + std.num.min((s.v * k).to_u64(), TILES - 1)) * TILES + std.num.min((s.u * k).to_u64(), TILES - 1)]
+        if low < r && std.f32.abs(deep_at(depth, m, s)) < r { return true }
+        along *= 1.3
+    }
+    false
+}
+
+/// Whether the place saw straight past the point `t` along the ray: then nothing can be there, whatever another place says.
+@overflow(wrap)
+fn clear_at(depth: [f32], m: u64, seat: Seat, d: world.P3, t: f32) -> bool {
+    let o = seat.o
+    let q = world.p3(o.x + d.x * t, o.y + d.y * t, o.z + d.z * t)
+    let r = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z)
+    std.f32.abs(deep_at(depth, m, spot(q.x, q.y, q.z))) > r * 1.07 + 0.02
+}
+
+/// How far away the thing is whose edge this is.
+@overflow(wrap)
+fn near_side(depth: [f32], m: u64, s: Spot) -> f32 {
+    let f = m.to_f32()
+    let z = depth[(s.face * m + std.num.min((s.v * f).to_u64(), m - 1)) * m + std.num.min((s.u * f).to_u64(), m - 1)]
+    if z < 0.0 { depth[edge_of(z, m)] } else { z }
+}
+
+/// Where the four numbers of an edge are.
+@inline
+@overflow(wrap)
+fn edge_of(z: f32, m: u64) -> u64 { m * m * 6 + TILES * TILES * 6 + (0.0 - z).to_u64() * 4 - 4 }
+
+/// The first of the distances that turns out to be right.
+@overflow(wrap)
+fn first_of(depth: [f32], m: u64, seat: Seat, d: world.P3, mut tries: [f32; 5], n: u64) -> Hit {
+    for i in 0..n {
+        let h = settle(depth, m, seat, d, tries[i])
+        // most likely the next ray over meets the same thing
+        if h.sure { tries[i] = h.t; return h }
+    }
+    Hit { t: if n > 0 { tries[n - 1] } else { 0.0 }, face: 0, u: 0.5, v: 0.5, sure: false }
+}
+
+/// How far away what the place saw there is. The edges of things are smooth lines through the specks, not around them: a
+/// spot belongs to near or far, whichever weighs more among the nine about it. Below zero
+/// if it is the far side of an edge.
+@inline
+@overflow(wrap)
+fn deep_at(depth: [f32], m: u64, s: Spot) -> f32 {
+    let f = m.to_f32()
+    let x = std.f32.clamp(s.u * f, 0.0, f - 0.004)
+    let y = std.f32.clamp(s.v * f, 0.0, f - 0.004)
+    let ix = x.to_u64()
+    let iy = y.to_u64()
+    let i = x - ix.to_f32()
+    let j = y - iy.to_f32()
+    let at = (s.face * m + iy) * m + ix
+    let z = depth[at]
+    if z < 0.0 {
+        let e = edge_of(z, m)
+        let bits = depth[e + 3].to_u32()
+        let a = 0.5 * (1.0 - i) * (1.0 - i)
+        let c = 0.5 * i * i
+        let b = 1.0 - a - c
+        let top = 0.5 * (1.0 - j) * (1.0 - j)
+        let low = 0.5 * j * j
+        let w = (side(bits, 1, a) + side(bits, 2, b) + side(bits, 4, c)) * top + (side(bits, 8, a) + side(bits, 16, b) + side(bits, 32, c)) * (1.0 - top - low) + (side(bits, 64, a) + side(bits, 128, b) + side(bits, 256, c)) * low
+        return if w >= 0.5 { depth[e] } else { 0.0 - depth[e + 1] }
+    }
+    // straight across to the neighbours, where they are of the same thing
+    let p = if i < 0.5 { if ix > 0 { depth[at - 1] } else { z } } else { if ix + 1 < m { depth[at + 1] } else { z } }
+    let q = if j < 0.5 { if iy > 0 { depth[at - m] } else { z } } else { if iy + 1 < m { depth[at + m] } else { z } }
+    z + (if p > 0.0 { (p - z) * std.f32.abs(i - 0.5) } else { 0.0 }) + (if q > 0.0 { (q - z) * std.f32.abs(j - 0.5) } else { 0.0 })
+}
+
+@inline
+@overflow(wrap)
+fn side(bits: u32, bit: u32, w: f32) -> f32 { if bits & bit != 0 { w } else { 0.0 } }
+
+@inline
+@overflow(wrap)
+fn blend(a: u32, b: u32, k: u32) -> u32 {
+    let j = 256 - k
+    let lo = ((a & 0x00ff00ff) * j + (b & 0x00ff00ff) * k) >> 8
+    let hi = ((a >> 8) & 0x00ff00ff) * j + ((b >> 8) & 0x00ff00ff) * k
+    (lo & 0x00ff00ff) | (hi & 0xff00ff00)
+}
+
+/// One filtered texel; `u` and `v` are atlas texels in 24.8 fixed point, already inside their face.
+@inline
+@overflow(wrap)
+fn texel(color: [u32], wide: u64, u: i32, v: i32) -> u32 {
+    let at = (v >> 8).to_u64() * wide + (u >> 8).to_u64()
+    let fu = (u & 255).to_u32()
+    let fv = (v & 255).to_u32()
+    let top = blend(color[at], color[at + 1], fu)
+    let low = blend(color[at + wide], color[at + wide + 1], fu)
+    blend(top, low, fv)
+}
+
+/// Adds the lamps to a texel. Bytes are squared, summed and rooted: close enough to light to look like it.
+@inline
+@overflow(wrap)
+fn lit(c: u32, g: u32, q: Lamps, root: [u8]) -> u32 {
+    let p = g & 255
+    let f = (g >> 8) & 255
+    let p2 = p * p
+    let f2 = f * f
+    let r = c & 255
+    let v = (c >> 8) & 255
+    let b = (c >> 16) & 255
+    let rr = (r * r + ((p2 * q.pr + f2 * q.fr) >> 8)) >> 4
+    let gg = (v * v + ((p2 * q.pg + f2 * q.fg) >> 8)) >> 4
+    let bb = (b * b + ((p2 * q.pb + f2 * q.fb) >> 8)) >> 4
+    let top: u32 = 8191
+    root[std.num.min(rr, top).to_u64()].to_u32() | (root[std.num.min(gg, top).to_u64()].to_u32() << 8) | (root[std.num.min(bb, top).to_u64()].to_u32() << 16) | 0xff000000
+}
+
+/// How much of the lamps' green a crimson or purple thing gives back, out of 256. The lamps' layers are grey, so without this
+/// warm light turns a red coat brown, and it looks as if the wall behind shone through.
+@inline
+@overflow(wrap)
+fn dye(c: u32) -> u32 {
+    let v = (c >> 8) & 255
+    let m = std.num.min(c & 255, (c >> 16) & 255)
+    if m <= v { return 256 }
+    let k = ((v + 12) << 8) / (m + 12)
+    (k * k) >> 8
+}
+
+/// Face position to atlas texels, kept half a texel inside the face so filtering never reads its neighbour.
+@inline
+fn atlas(h: Hit, n: f32) -> (f32, f32) {
+    let x = std.f32.clamp(h.u * n - 0.5, 0.0, n - 1.004)
+    let y = std.f32.clamp(h.v * n - 0.5, 0.0, n - 1.004)
+    ((h.face % 3).to_f32() * n + x, (h.face / 3).to_f32() * n + y)
+}
+
+/// Draws the view. `far` receives distances at the same time. If nothing has changed since the last time but the lamps, and
+/// that was done finely, only they are done again.
+@overflow(wrap)
+pub fn Warp.draw(mut w: Warp, node: Node, spare: Node, all: [Node], eye: Camera, lamp: Lamps, same: bool, mut out: [u32], wide: u64, high: u64) {
+    if same && w.kept && w.base.len() == wide * high && w.deep.len() == wide * high {
+        for i in 0..wide * high { w.far[i] = w.deep[i] }
+        w.light(lamp, mut out)
+        return
+    }
+    w.kept = w.grain == 1
+    if w.base.len() != wide * high { w.base = Vec.filled<u32>(wide * high, 0xff000000); w.shine = Vec.filled<u32>(wide * high, 0) }
+    let cols = (wide + CELL - 1) / CELL + 1
+    let rows = (high + CELL - 1) / CELL + 1
+    let blank = Hit { t: 1.0, face: 0, u: 0.5, v: 0.5, sure: true }
+    if w.grid.len() != cols * rows { w.grid = Vec.filled<Hit>(cols * rows, blank) }
+    if w.far.len() != wide * high { w.far = Vec.filled<f32>(wide * high, 1.0) }
+    if w.root.len() == 0 { for i in 0..8192u64 { w.root.push(std.f32.min(std.f32.sqrt((i * 16 + 8).to_f32()), 255.0).to_u8()) } }
+    w.lost.clear()
+    w.made_up.clear()
+    w.rough.clear()
+    let seat = seat_in(node, eye)
+    let o = seat.o
+    let cam = eye.turned(node.yaw)
+    let still = seat.reach < 0.0005
+    let depth: [f32] = node.depth.view_of()
+    let color: [u32] = node.color.view_of()
+    let glow: [u32] = node.light.view_of()
+    let n = node.n.to_f32()
+    let sheet = node.n * 3
+    let shade = (lamp.on || w.kept) && node.l > 0
+    let gn = node.l * 3
+    let ratio = if node.l > 0 { node.l.to_f32() / n } else { 0.0 }
+    let cw = wide / PART + 1
+    let ch = high / PART + 1
+    if !still { w.first.cast(node, o, cam, wide, high) }
+    let tries: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    let g = w.grain
+    let mid_px = (g - 1).to_f32() * 0.5
+    for gy in 0..rows {
+        for gx in 0..cols {
+            let d = ray(cam, (gx * CELL).to_f32(), (gy * CELL).to_f32())
+            w.grid[gy * cols + gx] = if still { let s = spot(d.x, d.y, d.z); Hit { t: std.f32.abs(deep_at(depth, node.m, s)), face: s.face, u: s.u, v: s.v, sure: true } } else {
+                w.first.meet(depth, node.m, seat, d, gx * CELL, gy * CELL, cw, ch, mut tries)
+            }
+        }
+    }
+    for gy in 0..rows - 1 {
+        let top = gy * CELL
+        let tall = std.num.min(CELL, high - top)
+        for gx in 0..cols - 1 {
+            let left = gx * CELL
+            let broad = std.num.min(CELL, wide - left)
+            let a = w.grid[gy * cols + gx]
+            let b = w.grid[gy * cols + gx + 1]
+            let c = w.grid[(gy + 1) * cols + gx]
+            let d = w.grid[(gy + 1) * cols + gx + 1]
+            let near = std.f32.min(std.f32.min(a.t, b.t), std.f32.min(c.t, d.t))
+            let whole = still || {
+                // nothing may stand in front of what the corners found
+                let at = std.num.min(gy * 2, ch - 1) * cw + std.num.min(gx * 2, cw - 1)
+                let on = if gx * 2 + 1 < cw { 1u64 } else { 0u64 }
+                let down = if gy * 2 + 1 < ch { cw } else { 0u64 }
+                std.f32.min(std.f32.min(w.first.lo[at], w.first.lo[at + on]), std.f32.min(w.first.lo[at + down], w.first.lo[at + down + on])) > near * 0.88 && flat(a, b, c, d)
+            }
+            let one = a.face == b.face && a.face == c.face && a.face == d.face
+            if whole {
+                let k = 1.0 / CELL.to_f32()
+                if one {
+                    let (au, av) = atlas(a, n)
+                    let (bu, bv) = atlas(b, n)
+                    let (cu, cv) = atlas(c, n)
+                    let (du, dv) = atlas(d, n)
+                    for y in 0..tall {
+                        let j = y.to_f32() * k
+                        let lu = au + (cu - au) * j
+                        let lv = av + (cv - av) * j
+                        let ru = bu + (du - bu) * j
+                        let rv = bv + (dv - bv) * j
+                        let lt = a.t + (c.t - a.t) * j
+                        let dt = (b.t + (d.t - b.t) * j - lt) * k
+                        let u = (lu * 256.0).to_i32()
+                        let v = (lv * 256.0).to_i32()
+                        let su = ((ru - lu) * 32.0).to_i32()
+                        let sv = ((rv - lv) * 32.0).to_i32()
+                        let at = (top + y) * wide + left
+                        if shade {
+                            let gu = (lu * ratio * 256.0).to_i32()
+                            let gv = (lv * ratio * 256.0).to_i32()
+                            let hu = ((ru - lu) * ratio * 32.0).to_i32()
+                            let hv = ((rv - lv) * ratio * 32.0).to_i32()
+                            for x in 0..broad {
+                                w.base[at + x] = texel(color, sheet, u, v)
+                                w.shine[at + x] = glow[(gv >> 8).to_u64() * gn + (gu >> 8).to_u64()]
+                                w.far[at + x] = lt + dt * x.to_f32()
+                                u += su
+                                v += sv
+                                gu += hu
+                                gv += hv
+                            }
+                        } else {
+                            for x in 0..broad {
+                                w.base[at + x] = texel(color, sheet, u, v)
+                                w.shine[at + x] = 0
+                                w.far[at + x] = lt + dt * x.to_f32()
+                                u += su
+                                v += sv
+                            }
+                        }
+                    }
+                } else {
+                    for y in 0..tall {
+                        let j = y.to_f32() * k
+                        for x in 0..broad {
+                            let i = x.to_f32() * k
+                            let t = (a.t * (1.0 - i) + b.t * i) * (1.0 - j) + (c.t * (1.0 - i) + d.t * i) * j
+                            let r = ray(cam, (left + x).to_f32(), (top + y).to_f32())
+                            let s = spot(o.x + r.x * t, o.y + r.y * t, o.z + r.z * t)
+                            let at = (top + y) * wide + left + x
+                            w.put(node, Hit { t, face: s.face, u: s.u, v: s.v, sure: true }, at)
+                        }
+                    }
+                }
+            } else {
+                w.rough.push((top * wide + left).to_u32())
+                // an edge runs through here, but seldom through all of it: look again in quarters
+                let half = CELL / 2
+                let x0 = left.to_f32()
+                let y0 = top.to_f32()
+                let q = half.to_f32()
+                let ab = w.first.meet(depth, node.m, seat, ray(cam, x0 + q, y0), left + half, top, cw, ch, mut tries)
+                let ac = w.first.meet(depth, node.m, seat, ray(cam, x0, y0 + q), left, top + half, cw, ch, mut tries)
+                let mid = w.first.meet(depth, node.m, seat, ray(cam, x0 + q, y0 + q), left + half, top + half, cw, ch, mut tries)
+                let bd = w.first.meet(depth, node.m, seat, ray(cam, x0 + q * 2.0, y0 + q), left + CELL, top + half, cw, ch, mut tries)
+                let cd = w.first.meet(depth, node.m, seat, ray(cam, x0 + q, y0 + q * 2.0), left + half, top + CELL, cw, ch, mut tries)
+                for part in 0..4u64 {
+                    let px = (part % 2) * half
+                    let py = (part / 2) * half
+                    if px >= broad || py >= tall { continue }
+                    let (p, r, s, t) = match part { 0 => (a, ab, ac, mid), 1 => (ab, b, mid, bd), 2 => (ac, mid, c, cd), _ => (mid, bd, cd, d) }
+                    let cx = std.num.min((left + px) / PART, cw - 1)
+                    let cy = std.num.min((top + py) / PART, ch - 1)
+                    let plain = flat(p, r, s, t) && w.first.lo[cy * cw + cx] > std.f32.min(std.f32.min(p.t, r.t), std.f32.min(s.t, t.t)) * 0.88
+                    let many = if plain { 0u64 } else { w.first.around(cx, cy, cw, ch, mut tries) }
+                    if many > 0 && !p.sure && !r.sure && !s.sure && !t.sure && !first_of(depth, node.m, seat, ray(cam, (left + px).to_f32() + q * 0.5, (top + py).to_f32() + q * 0.5), mut tries, many).sure {
+                        // none of this was seen
+                        let y = py
+                        while y < std.num.min(py + half, tall) {
+                            let x = px
+                            while x < std.num.min(px + half, broad) { w.lose(left + x, top + y, wide, high); x += g }
+                            y += g
+                        }
+                        continue
+                    }
+                    if !plain {
+                        let y = py
+                        while y < std.num.min(py + half, tall) {
+                            let x = px
+                            while x < std.num.min(px + half, broad) {
+                                let look = ray(cam, (left + x).to_f32() + mid_px, (top + y).to_f32() + mid_px)
+                                let h = first_of(depth, node.m, seat, look, mut tries, many)
+                                if h.sure && h.clean { w.paint(node, o, cam, look, h, left + x, top + y, wide, high) } else { w.lose(left + x, top + y, wide, high) }
+                                x += g
+                            }
+                            y += g
+                        }
+                        continue
+                    }
+                    let k = 1.0 / q
+                    for y in py..std.num.min(py + half, tall) {
+                        let j = (y - py).to_f32() * k
+                        for x in px..std.num.min(px + half, broad) {
+                            let at = (top + y) * wide + left + x
+                            let fx = (left + x).to_f32()
+                            let fy = (top + y).to_f32()
+                            let look = ray(cam, fx, fy)
+                            let i = (x - px).to_f32() * k
+                            let deep = (p.t * (1.0 - i) + r.t * i) * (1.0 - j) + (s.t * (1.0 - i) + t.t * i) * j
+                            let e = spot(o.x + look.x * deep, o.y + look.y * deep, o.z + look.z * deep)
+                            w.put(node, Hit { t: deep, face: e.face, u: e.u, v: e.v, sure: true }, at)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if w.whose.len() != wide * high { w.whose = Vec.filled<u8>(wide * high, 0) }
+    if w.lost.len() > 0 { w.mend(node, spare, all, eye, wide, high) }
+    if w.made_up.len() > 0 { w.spread(wide, high) }
+    // about as far as one of the distances the place knows is wide
+    if !still && node.m > 0 { w.soften(std.f32.clamp(1.2 / (node.m.to_f32() * cam.sx) + 0.5, 1.0, 4.0).to_u64(), wide, high) }
+    if w.kept { if w.deep.len() != wide * high { w.deep = w.far.clone() } else { for i in 0..wide * high { w.deep[i] = w.far[i] } } }
+    w.light(lamp, mut out)
+}
+
+/// Notes that this pixel, and the others that go with it, could not be seen.
+@inline
+@overflow(wrap)
+fn Warp.lose(mut w: Warp, x: u64, y: u64, wide: u64, high: u64) {
+    let at = y * wide + x
+    w.lost.push(at.to_u32())
+    w.far[at] = -1.0
+    if w.grain == 1 { return }
+    if x + 1 < wide { w.far[at + 1] = -1.0 }
+    if y + 1 < high { w.far[at + wide] = -1.0; if x + 1 < wide { w.far[at + wide + 1] = -1.0 } }
+}
+
+/// Colours a pixel, or four that are equally far away. `d` is the ray through their middle.
+@inline
+@overflow(wrap)
+fn Warp.paint(mut w: Warp, node: Node, o: world.P3, cam: Camera, d: world.P3, h: Hit, x: u64, y: u64, wide: u64, high: u64) {
+    let at = y * wide + x
+    if w.grain == 1 { w.put(node, h, at); return }
+    let r = world.P3.mul(cam.right, h.t * cam.sx * 0.5)
+    let u = world.P3.mul(cam.up, h.t * cam.sy * 0.5)
+    let q = world.p3(o.x + d.x * h.t, o.y + d.y * h.t, o.z + d.z * h.t)
+    for n in 0..4u64 {
+        let i = n & 1
+        let j = n >> 1
+        if x + i >= wide || y + j >= high { continue }
+        let a: f32 = if i == 0 { -1.0 } else { 1.0 }
+        let b: f32 = if j == 0 { 1.0 } else { -1.0 }
+        let s = spot(q.x + r.x * a + u.x * b, q.y + r.y * a + u.y * b, q.z + r.z * a + u.z * b)
+        w.put(node, Hit { t: h.t, face: s.face, u: s.u, v: s.v, sure: true }, at + j * wide + i)
+    }
+}
+
+/// Looks up one pixel.
+@inline
+@overflow(wrap)
+fn Warp.put(mut w: Warp, node: Node, h: Hit, at: u64) {
+    let (u, v) = atlas(h, node.n.to_f32())
+    w.base[at] = texel(node.color, node.n * 3, (u * 256.0).to_i32(), (v * 256.0).to_i32())
+    let k = node.l.to_f32() / node.n.to_f32()
+    w.shine[at] = if node.l == 0 { 0 } else { node.light[(v * k).to_u64() * node.l * 3 + (u * k).to_u64()] }
+    w.far[at] = h.t
+}
+
+/// Adds the lamps.
+@overflow(wrap)
+fn Warp.light(mut w: Warp, lamp: Lamps, mut out: [u32]) {
+    let n = w.base.len()
+    if out.len() < n { return }
+    if !lamp.on { for i in 0..n { out[i] = w.base[i] }; return }
+    let root: [u8] = w.root.view_of()
+    if !lamp.dyed { for i in 0..n { out[i] = lit(w.base[i], w.shine[i], lamp, root) }; return }
+    for i in 0..n {
+        let q = lamp
+        let k = dye(w.base[i])
+        if k < 256 { q.pg = (q.pg * k) >> 8; q.fg = (q.fg * k) >> 8 }
+        out[i] = lit(w.base[i], w.shine[i], q, root)
+    }
+}
+
+/// Fills a pixel, or four, with one colour.
+@inline
+@overflow(wrap)
+fn Warp.fill(mut w: Warp, x: u64, y: u64, c: u32, s: u32, t: f32, wide: u64, high: u64) {
+    for j in y..std.num.min(y + w.grain, high) { for i in x..std.num.min(x + w.grain, wide) { w.base[j * wide + i] = c; w.shine[j * wide + i] = s; w.far[j * wide + i] = t } }
+}
+
+/// Evens out what was made up: every such pixel takes after those above, below, left and right of it that were made up too or
+/// are no nearer than it, first from some way off and then from close by.
+@overflow(wrap)
+fn Warp.spread(mut w: Warp, wide: u64, high: u64) {
+    if w.marked.len() != wide * high { w.marked = Vec.filled<u8>(wide * high, 0) }
+    for at in w.made_up { w.marked[at.to_u64()] = 1 }
+    let steps: [u64; 7] = [24, 12, 8, 5, 3, 2, 1]
+    for step in steps {
+        for at in w.made_up {
+            let i = at.to_u64()
+            let x = i % wide
+            let y = i / wide
+            let z = w.far[i]
+            let c = w.base[i]
+            let lo = (c & 0x00ff00ff) * 2
+            let hi = ((c >> 8) & 255) * 2
+            let n: u32 = 2
+            for q in 0..4u64 {
+                let j = match q { 0 => if x >= step { i - step } else { i }, 1 => if x + step < wide { i + step } else { i }, 2 => if y >= step { i - step * wide } else { i }, _ => if y + step < high { i + step * wide } else { i } }
+                let k = w.far[j]
+                if w.marked[j] == 0 && k < z * 0.8 { continue }
+                lo += w.base[j] & 0x00ff00ff
+                hi += (w.base[j] >> 8) & 255
+                n += 1
+            }
+            w.base[i] = 0xff000000 | (((lo >> 16) / n) << 16) | ((hi / n) << 8) | ((lo & 0xffff) / n)
+        }
+    }
+    for at in w.made_up { w.marked[at.to_u64()] = 0 }
+}
+
+/// Edges come out in steps, as fine as the distances are known. This draws them smooth, `reach` pixels to either side, and
+/// again where more of them than one crowd together: those are the tatters of something no place saw well.
+@overflow(wrap)
+fn Warp.soften(mut w: Warp, reach: u64, wide: u64, high: u64) {
+    if w.marked.len() != wide * high { w.marked = Vec.filled<u8>(wide * high, 0) }
+    w.rim.clear()
+    for at in w.rough {
+        let x0 = at.to_u64() % wide
+        let y0 = at.to_u64() / wide
+        for y in std.num.max(y0, reach)..std.num.min(y0 + CELL, high - reach - 1) {
+            for x in std.num.max(x0, reach)..std.num.min(x0 + CELL, wide - reach - 1) {
+                let i = y * wide + x
+                let z = w.far[i]
+                let r = w.far[i + 1]
+                let d = w.far[i + wide]
+                if r > z * 1.10 || z > r * 1.10 { for j in i + 1 - reach..i + 1 + reach { if w.marked[j] == 0 { w.rim.push(j.to_u32()) }; w.marked[j] += 1 } }
+                if d > z * 1.10 || z > d * 1.10 {
+                    let j = i + wide - reach * wide
+                    for _ in 0..reach * 2 { if w.marked[j] == 0 { w.rim.push(j.to_u32()) }; w.marked[j] += 1; j += wide }
+                }
+            }
+        }
+    }
+    // where one place's picture gives way to another's, some of the colours along the seam are of the wrong side
+    let g = w.grain
+    for at in w.lost {
+        let i = at.to_u64()
+        let x = i % wide
+        let y = i / wide
+        if x < reach + g || y < reach + g || x + reach + g >= wide || y + reach + g >= high { continue }
+        let c = (w.base[i] >> 8) & 255
+        if off(c, w.base[i - 1]) || off(c, w.base[i + g]) || off(c, w.base[i - wide]) || off(c, w.base[i + g * wide]) {
+            for b in 0..g + 2 { for a in 0..g + 2 {
+                let j = i + b * wide + a - wide - 1
+                if w.marked[j] == 0 { w.rim.push(j.to_u32()) }
+                w.marked[j] = 3
+            } }
+        }
+    }
+    w.tone(reach, wide, high)
+    let kept: u64 = 0
+    for i in 0..w.rim.len() {
+        let at = w.rim[i].to_u64()
+        if w.marked[at] > 2 { w.rim[kept] = w.rim[i]; kept += 1 }
+        w.marked[at] = 0
+    }
+    w.rim.truncate(kept)
+    w.tone(reach + 1, wide, high)
+    w.tone(reach, wide, high)
+}
+
+/// Whether a colour is much brighter or darker than one with this much green.
+@inline
+@overflow(wrap)
+fn off(green: u32, c: u32) -> bool {
+    let k = (c >> 8) & 255
+    k > green + 22 || green > k + 22
+}
+
+/// Every pixel of the rim becomes a mix of the nine about it, `reach` apart.
+@overflow(wrap)
+fn Warp.tone(mut w: Warp, reach: u64, wide: u64, high: u64) {
+    w.toned.clear()
+    let down = reach * wide
+    let last = wide * high - 1
+    for at in w.rim {
+        let i = at.to_u64()
+        // corners once, sides twice, the middle four times
+        let lo: u32 = 0
+        let hi: u32 = 0
+        let light: u32 = 0
+        let p = if i >= down + reach { i - down - reach } else { i }
+        for b in 0..3u64 {
+            for a in 0..3u64 {
+                let j = std.num.min(p + a * reach, last)
+                let k = (if a == 1 { 2u32 } else { 1u32 }) * (if b == 1 { 2u32 } else { 1u32 })
+                let c = w.base[j]
+                lo += (c & 0x00ff00ff) * k
+                hi += ((c >> 8) & 255) * k
+                light += ((w.shine[j] & 255) | ((w.shine[j] & 0xff00) << 8)) * k
+            }
+            p += down
+        }
+        w.toned.push(0xff000000 | ((lo >> 4) & 0x00ff00ff) | ((hi >> 4) << 8))
+        w.toned.push(((light >> 4) & 255) | (((light >> 20) & 255) << 8))
+    }
+    let n: u64 = 0
+    for at in w.rim {
+        w.base[at.to_u64()] = w.toned[n]
+        w.shine[at.to_u64()] = w.toned[n + 1]
+        n += 2
+    }
+}
+
+/// Asks the other place for what the first could not see, and fills in what neither did.
+@overflow(wrap)
+fn Warp.mend(mut w: Warp, node: Node, spare: Node, all: [Node], eye: Camera, wide: u64, high: u64) {
+    let home = seat_in(node, eye)
+    let homely = eye.turned(node.yaw)
+    let cw = wide / PART + 1
+    let ch = high / PART + 1
+    let g = w.grain
+    let mid_px = (g - 1).to_f32() * 0.5
+    if spare.m > 0 {
+        let seat = seat_in(spare, eye)
+        let o = seat.o
+        let cam = eye.turned(spare.yaw)
+        w.second.cast(spare, o, cam, wide, high)
+        let tries: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+        let i: u64 = 0
+        while i < w.lost.len() {
+            // a square of the map at a time: where the other place saw one thing in all of it, it is quickly done
+            let at = w.lost[i].to_u64()
+            let cx = at % wide / PART
+            let cy = at / wide / PART
+            let to = i + 1
+            while to < w.lost.len() && w.lost[to].to_u64() % wide / PART == cx && w.lost[to].to_u64() / wide / PART == cy { to += 1 }
+            let x0 = cx * PART
+            let y0 = cy * PART
+            let q = PART.to_f32()
+            let plain = false
+            let a = Hit { t: 1.0, face: 0, u: 0.5, v: 0.5, sure: false }
+            let b = a
+            let c = a
+            let d = a
+            let much = (to - i) * g * g > 5
+            if much {
+                a = w.second.meet(spare.depth, spare.m, seat, ray(cam, x0.to_f32(), y0.to_f32()), x0, y0, cw, ch, mut tries)
+                b = w.second.meet(spare.depth, spare.m, seat, ray(cam, x0.to_f32() + q, y0.to_f32()), x0 + PART, y0, cw, ch, mut tries)
+                c = w.second.meet(spare.depth, spare.m, seat, ray(cam, x0.to_f32(), y0.to_f32() + q), x0, y0 + PART, cw, ch, mut tries)
+                d = w.second.meet(spare.depth, spare.m, seat, ray(cam, x0.to_f32() + q, y0.to_f32() + q), x0 + PART, y0 + PART, cw, ch, mut tries)
+                plain = flat(a, b, c, d) && w.second.lo[cy * cw + cx] > std.f32.min(std.f32.min(a.t, b.t), std.f32.min(c.t, d.t)) * 0.88
+            }
+            let many = if plain { 0u64 } else { w.second.around(cx, cy, cw, ch, mut tries) }
+            // nor did it see any of this
+            if much && !a.sure && !b.sure && !c.sure && !d.sure && (many == 0 || !first_of(spare.depth, spare.m, seat, ray(cam, x0.to_f32() + q * 0.5, y0.to_f32() + q * 0.5), mut tries, many).sure) { i = to; continue }
+            for n in i..to {
+                let at = w.lost[n].to_u64()
+                let x = at % wide
+                let y = at / wide
+                let look = ray(cam, x.to_f32() + mid_px, y.to_f32() + mid_px)
+                let h = if plain {
+                    let i = ((x - x0).to_f32() + mid_px) / q
+                    let j = ((y - y0).to_f32() + mid_px) / q
+                    let t = (a.t * (1.0 - i) + b.t * i) * (1.0 - j) + (c.t * (1.0 - i) + d.t * i) * j
+                    let e = spot(o.x + look.x * t, o.y + look.y * t, o.z + look.z * t)
+                    Hit { t, face: e.face, u: e.u, v: e.v, sure: true }
+                } else { first_of(spare.depth, spare.m, seat, look, mut tries, many) }
+                if !h.sure || !h.clean || clear_at(node.depth, node.m, home, ray(homely, x.to_f32() + mid_px, y.to_f32() + mid_px), h.t) { continue }
+                w.paint(spare, o, cam, look, h, x, y, wide, high)
+                w.sign(1, x, y, wide, high)
+            }
+            i = to
+        }
+    }
+    // whatever is behind goes on behind: about how far away it is is known now, so the other places can be asked for it
+    let near: [u64; 4] = [999, 999, 999, 999]
+    let past: f32 = -1.0
+    for i in 0..4u64 {
+        let least = NOWHERE
+        for k in 0..all.len() {
+            let off = world.P3.length(world.P3.sub(all[k].at, eye.at))
+            if all[k].m == 0 || all[k].n == 0 || off <= past || off >= least || world.P3.length(world.P3.sub(all[k].at, node.at)) < 0.01 { continue }
+            least = off
+            near[i] = k
+        }
+        if least >= NOWHERE { break }
+        past = least
+    }
+    let nobody = Seat { o: world.p3(0.0, 0.0, 0.0), reach: 0.0 }
+    let seats: [Seat; 4] = [nobody, nobody, nobody, nobody]
+    let cams: [Camera; 4] = [eye, eye, eye, eye]
+    for i in 0..4u64 { if near[i] < all.len() { seats[i] = seat_in(all[near[i]], eye); cams[i] = eye.turned(all[near[i]].yaw) } }
+    let done: Vec<bool> = Vec.filled<bool>(high, false)
+    if w.below.len() != wide { w.below = Vec.filled<u32>(wide, 0) } else { for i in 0..wide { w.below[i] = 0 } }
+    for at in w.lost {
+        if w.far[at.to_u64()] >= 0.0 { continue }
+        let y = at.to_u64() / wide
+        if !done[y] { done[y] = true; w.guess(y, node, home, homely, all, near, seats, cams, wide, high) }
+    }
+    w.agree(spare, all, near, seats, cams, eye, wide, high)
+}
+
+/// Notes whom a pixel, or four, was borrowed from.
+@inline
+@overflow(wrap)
+fn Warp.sign(mut w: Warp, who: u64, x: u64, y: u64, wide: u64, high: u64) {
+    for j in y..std.num.min(y + w.grain, high) { for i in x..std.num.min(x + w.grain, wide) { w.whose[j * wide + i] = who.to_u8() } }
+}
+
+/// Ice looks greener from one place and bluer from another. Where a borrowed stretch meets what is known of the same surface,
+/// this finds out by how much the two differ, and gives that to all of the stretch.
+@overflow(wrap)
+fn Warp.agree(mut w: Warp, spare: Node, all: [Node], near: [u64; 4], seats: [Seat; 4], cams: [Camera; 4], eye: Camera, wide: u64, high: u64) {
+    let rows: Vec<bool> = Vec.filled<bool>(high, false)
+    for at in w.lost { let y = at.to_u64() / wide; rows[y] = true; if w.grain == 2 && y + 1 < high { rows[y + 1] = true } }
+    if w.given.len() != wide * 4 { w.given = Vec.filled<i32>(wide * 4, 0) }
+    for i in 0..wide { w.given[i * 4 + 3] = -9 }
+    let second = if spare.m > 0 { seat_in(spare, eye) } else { seats[0] }
+    let turned = eye.turned(spare.yaw)
+    for y in 0..high {
+        if !rows[y] { continue }
+        let row = y * wide
+        let x: u64 = 0
+        while x < wide {
+            let who = w.whose[row + x]
+            if who == 0 { x += 1; continue }
+            let from = x
+            while x < wide && w.whose[row + x] == who { w.whose[row + x] = 0; x += 1 }
+            let q = if who == 1 { 0u64 } else { near[who.to_u64() - 2] }
+            let seat = if who == 1 { second } else { seats[who.to_u64() - 2] }
+            let cam = if who == 1 { turned } else { cams[who.to_u64() - 2] }
+            let l: [i32; 4] = [0, 0, 0, 0]
+            let r: [i32; 4] = [0, 0, 0, 0]
+            if from > 0 { l = if who == 1 { w.differs(spare, seat, cam, row, from - 1, from, y) } else { w.differs(all[q], seat, cam, row, from - 1, from, y) } }
+            if x < wide { r = if who == 1 { w.differs(spare, seat, cam, row, x, x - 1, y) } else { w.differs(all[q], seat, cam, row, x, x - 1, y) } }
+            let span = (x - from).to_i32()
+            for i in from..x {
+                let j = (i - from).to_i32()
+                let g = i * 4
+                let old = w.given[g + 3] == y.to_i32() - 1
+                let d: [i32; 3] = [0, 0, 0]
+                if l[3] + r[3] > 0 {
+                    let a = if r[3] == 0 { span } else if l[3] == 0 { 0 } else { span - j }
+                    for c in 0..3u64 {
+                        d[c] = (l[c] * a + r[c] * (span - a)) / span
+                        // what the row above was given counts for more than this row alone
+                        if old { d[c] = (w.given[g + c] * 7 + d[c] * 256) / 8 }  else { d[c] *= 256 }
+                    }
+                } else if old { for c in 0..3u64 { d[c] = w.given[g + c] * 63 / 64 } } else { continue }
+                for c in 0..3u64 { w.given[g + c] = d[c] }
+                w.given[g + 3] = y.to_i32()
+                let p = w.base[row + i]
+                let red = std.num.max(std.num.min((p & 255).to_i32() + d[0] / 256, 255), 0).to_u32()
+                let green = std.num.max(std.num.min(((p >> 8) & 255).to_i32() + d[1] / 256, 255), 0).to_u32()
+                let blue = std.num.max(std.num.min(((p >> 16) & 255).to_i32() + d[2] / 256, 255), 0).to_u32()
+                w.base[row + i] = 0xff000000 | (blue << 16) | (green << 8) | red
+            }
+        }
+    }
+}
+
+/// How much redder, greener and bluer the known pixel `x` is than that place saw the same spot, and 1 if it did see it.
+/// `beside` is the borrowed one next to it.
+@overflow(wrap)
+fn Warp.differs(w: Warp, place: Node, seat: Seat, cam: Camera, row: u64, x: u64, beside: u64, y: u64) -> [i32; 4] {
+    let none: [i32; 4] = [0, 0, 0, 0]
+    let t = w.far[row + x]
+    let u = w.far[row + beside]
+    if t <= 0.0 || t > u * 1.12 || u > t * 1.12 || place.m == 0 { return none }
+    let h = settle(place.depth, place.m, seat, ray(cam, x.to_f32(), y.to_f32()), t)
+    if !h.sure || !h.clean { return none }
+    let (a, b) = atlas(h, place.n.to_f32())
+    let c = texel(place.color, place.n * 3, (a * 256.0).to_i32(), (b * 256.0).to_i32())
+    let k = w.base[row + x]
+    [(k & 255).to_i32() - (c & 255).to_i32(), ((k >> 8) & 255).to_i32() - ((c >> 8) & 255).to_i32(), ((k >> 16) & 255).to_i32() - ((c >> 16) & 255).to_i32(), 1]
+}
+
+/// Fills the gaps in one row. What is to be seen there is most likely whatever lies behind, and that goes on from one of the
+/// four sides, or it is the sky: the nearest of those at which a place really sees something has the answer. Failing that,
+/// the farther of left and right is drawn on across the gap.
+@overflow(wrap)
+fn Warp.guess(mut w: Warp, y: u64, node: Node, home: Seat, homely: Camera, all: [Node], near: [u64; 4], seats: [Seat; 4], cams: [Camera; 4], wide: u64, high: u64) {
+    let g = w.grain
+    let mid_px = (g - 1).to_f32() * 0.5
+    let fy = y.to_f32() + mid_px
+    // whoever answered last is asked first
+    let first: u64 = 0
+    let row = y * wide
+    let x: u64 = 0
+    while x < wide {
+        if w.far[row + x] >= 0.0 { x += g; continue }
+        let from = x
+        while x < wide && w.far[row + x] < 0.0 { x += g }
+        let to = std.num.min(x, wide)
+        let l = if from > 0 { w.far[row + from - 1] } else { -1.0 }
+        let r = if to < wide { w.far[row + to] } else { -1.0 }
+        // at the border of the view only one side is known: if that is something thin, what goes on is what is past it
+        let beyond = if r < 0.0 && from > 0 { from - 1 } else if l < 0.0 && to < wide { to } else { wide }
+        let over = beyond < wide
+        if over {
+            let far = w.far[row + beyond]
+            for q in 1..13u64 {
+                let k = q * wide / 160
+                let i = if r < 0.0 { if k < from { from - 1 - k } else { break } } else { if to + k < wide { to + k } else { break } }
+                if w.far[row + i] > far * 1.5 { far = w.far[row + i]; beyond = i }
+            }
+            over = w.far[row + beyond] > std.f32.max(l, r) * 1.5
+            if over { if r < 0.0 { l = far } else { r = far } }
+        }
+        let left = l >= 0.0 && (r < 0.0 || l > r * 0.89)
+        let right = r >= 0.0 && (l < 0.0 || r > l * 0.89)
+        let start = from
+        let end = to
+        if left && !over { while from > 4 && start - from < 2 && w.far[row + from - 1 - g] > l * 0.89 { from -= g } }
+        if right && !over { while to + 4 < wide && to - end < 2 && w.far[row + to + g] > r * 0.89 { to += g } }
+        let a = if from > 0 { w.base[row + (if over { beyond } else { from - 1 })] } else { 0 }
+        let b = if to < wide { w.base[row + (if over { beyond } else { to })] } else { 0 }
+        let sa = if from > 0 { w.shine[row + from - 1] } else { 0 }
+        let sb = if to < wide { w.shine[row + to] } else { sa }
+        // what the last one along was found to be, and whether nobody knew
+        let same: f32 = -1.0
+        let dull = false
+        let at = from
+        while at < to {
+            let i = at
+            at += g
+            let fx = i.to_f32() + mid_px
+            let k = if !right { 0u32 } else if !left { 256u32 } else { ((i - from + 1) * 256 / (to - from + 1)).to_u32() }
+            let deep = if !right { l } else if !left { r } else { l + (r - l) * k.to_f32() / 256.0 }
+            let up = if y > 0 { w.far[row + i - wide] } else { -1.0 }
+            // the next thing known below
+            if w.below[i] <= y.to_u32() || w.far[w.below[i].to_u64() * wide + i] < 0.0 {
+                let n = y + 1
+                while n < high && w.far[n * wide + i] < 0.0 { n += 1 }
+                w.below[i] = std.num.min(n, high - 1).to_u32()
+            }
+            let down = w.far[w.below[i].to_u64() * wide + i]
+            let found = false
+            let past: f32 = 0.0
+            // a small hole with the same thing all round it is more of that thing, whatever others say is behind it
+            let shut = left && right && !over && (to - from) * 50 < wide && deep > 0.0 && up > 0.0 && up < deep * 1.2 && down > 0.0 && down < deep * 1.2
+            // the same again, unless something nearer goes on here too
+            if same > 0.0 && !(shut && same > deep * 1.2) && !(deep > 0.0 && deep < same * 0.85) && !(up > 0.0 && up < same * 0.85) && !(down > 0.0 && down < same * 0.85) {
+                // most likely this is more of the same
+                let q = near[first]
+                let look = ray(cams[first], fx, fy)
+                let h = settle(all[q].depth, all[q].m, seats[first], look, same)
+                if h.sure && h.clean && !clear_at(node.depth, node.m, home, ray(homely, fx, fy), h.t) {
+                    w.paint(all[q], seats[first].o, cams[first], look, h, i, y, wide, high)
+                    w.sign(first + 2, i, y, wide, high)
+                    same = h.t
+                    continue
+                }
+            }
+            // where nobody knew it comes out blurred anyway, so every other one need not be asked again
+            let asked = !dull
+            for _ in 0..4u64 {
+                if !asked { break }
+                // the nearest of the four not yet tried
+                let try: f32 = SKY
+                if deep > past { try = std.f32.min(try, deep) }
+                if up > past { try = std.f32.min(try, up) }
+                if down > past { try = std.f32.min(try, down) }
+                if try <= past || shut && try > deep * 1.2 { break }
+                past = try * 1.15
+                if clear_at(node.depth, node.m, home, ray(homely, fx, fy), try) { continue }
+                for turn in 0..4u64 {
+                    let c = (first + turn) % 4
+                    let q = near[c]
+                    if q >= all.len() { continue }
+                    let look = ray(cams[c], fx, fy)
+                    let h = settle(all[q].depth, all[q].m, seats[c], look, try)
+                    if !h.sure || !h.clean { continue }
+                    w.paint(all[q], seats[c].o, cams[c], look, h, i, y, wide, high)
+                    w.sign(c + 2, i, y, wide, high)
+                    found = true
+                    same = h.t
+                    first = c
+                    break
+                }
+                if found { break }
+            }
+            if found { continue }
+            // if anyone saw the sky that way, nothing is known to be in front of it after all
+            let look = ray(homely, fx, fy)
+            let h = settle(node.depth, node.m, home, look, SKY)
+            if h.sure && !shut && deep_at(node.depth, node.m, Spot { face: h.face, u: h.u, v: h.v }) > 0.0 { w.paint(node, home.o, homely, look, h, i, y, wide, high); found = true }
+            for c in 0..4u64 {
+                if found || shut || near[c] >= all.len() { continue }
+                let q = near[c]
+                let look = ray(cams[c], fx, fy)
+                let h = settle(all[q].depth, all[q].m, seats[c], look, SKY)
+                if h.sure && deep_at(all[q].depth, all[q].m, Spot { face: h.face, u: h.u, v: h.v }) > 0.0 { w.paint(all[q], seats[c].o, cams[c], look, h, i, y, wide, high); found = true }
+            }
+            if found { same = -1.0; continue }
+            dull = asked
+            same = -1.0
+            for r in 0..std.num.min(g, high - y) { for q in 0..std.num.min(g, wide - i) { w.made_up.push((row + r * wide + i + q).to_u32()) } }
+            if deep < 0.0 { w.fill(i, y, if y > 0 { w.base[row + i - wide] } else { 0xff000000 }, 0, std.f32.max(up, 1.0), wide, high); continue }
+            let c = blend(a, b, k) | 0xff000000
+            // with only one side known that may be the very thing in the way; what is much farther above or below is not. Nor is
+            // anything within reach what goes on under the sky
+            if !over && std.f32.max(up, down) > (if from == 0 || to >= wide { deep * 1.5 } else if deep < 4.0 { SKY * 0.5 } else { NOWHERE }) {
+                let above = up > down * 0.67
+                w.fill(i, y, (if above { w.base[row + i - wide] } else { w.base[w.below[i].to_u64() * wide + i] }) | 0xff000000, if k < 128 && from > 0 { sa } else { sb }, if above { up } else { down }, wide, high)
+                continue
+            }
+            // a little of the row above, so that it does not come out in stripes
+            w.fill(i, y, if up > 0.0 && std.f32.abs(up - deep) < deep * 0.2 { blend(c, w.base[row + i - wide], 170) | 0xff000000 } else { c }, if k < 128 && from > 0 { sa } else { sb }, deep, wide, high)
+        }
+        x = std.num.max(to, x)
+    }
+}
+
+/// Where the ray through a corner of the grid ends: it may belong to any of the squares that meet there.
+@overflow(wrap)
+fn Field.meet(f: Field, depth: [f32], m: u64, seat: Seat, d: world.P3, x: u64, y: u64, cw: u64, ch: u64, mut tries: [f32; 5]) -> Hit {
+    let cx = std.num.min(x / PART, cw - 1)
+    let cy = std.num.min(y / PART, ch - 1)
+    // nearly always the first guess is right
+    let guess = f.lo[cy * cw + cx]
+    if guess < NOWHERE {
+        let l = if cx > 0 { f.lo[cy * cw + cx - 1] } else { guess }
+        let u = if cy > 0 { f.lo[(cy - 1) * cw + cx] } else { guess }
+        if l > guess * 0.93 && u > guess * 0.93 { let h = settle(depth, m, seat, d, guess); if h.sure { return h } }
+    }
+    let n = f.around(cx, cy, cw, ch, mut tries)
+    first_of(depth, m, seat, d, mut tries, n)
+}
+
+/// Whether four corners lie on one surface, near enough flat that everything between them does too.
+@inline
+fn flat(a: Hit, b: Hit, c: Hit, d: Hit) -> bool {
+    if !a.sure || !b.sure || !c.sure || !d.sure || !a.clean || !b.clean || !c.clean || !d.clean { return false }
+    let near = std.f32.min(std.f32.min(a.t, b.t), std.f32.min(c.t, d.t))
+    let deep = std.f32.max(std.f32.max(a.t, b.t), std.f32.max(c.t, d.t))
+    deep < near * 1.22 && std.f32.abs(1.0 / a.t + 1.0 / d.t - 1.0 / b.t - 1.0 / c.t) * near < 0.05
+}
+
+@inline
+fn ray(cam: Camera, px: f32, py: f32) -> world.P3 {
+    let x = (px - cam.cx) * cam.sx
+    let y = (cam.cy - py) * cam.sy
+    let k = 1.0 / std.f32.sqrt(1.0 + x * x + y * y)
+    world.p3(
+        (cam.ahead.x + cam.right.x * x + cam.up.x * y) * k
+        (cam.ahead.y + cam.right.y * x + cam.up.y * y) * k
+        (cam.ahead.z + cam.right.z * x + cam.up.z * y) * k
+    )
+}

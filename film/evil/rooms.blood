@@ -1,0 +1,1222 @@
+/// The kitchen, the mountain's mouth, the service tunnel, the frozen gate and the old furnace.
+namespace bloodshot.evil
+
+// skins, in the order `skin_of` lists them
+const ICE: u64 = 0
+const SNOW: u64 = 1
+const ROCK: u64 = 2
+const BRICK: u64 = 3
+const TIMBER: u64 = 4
+const IRON: u64 = 5
+const BRASS: u64 = 6
+const COPPER: u64 = 7
+const PLASTER: u64 = 8
+const CURTAIN: u64 = 9
+const ENAMEL: u64 = 10
+const PAPER: u64 = 11
+const CHALK: u64 = 12
+const BREAD: u64 = 13
+const LAMP: u64 = 14
+const EMBER: u64 = 15
+const PLANK: u64 = 16
+const STEEL: u64 = 17
+const SKINS: u64 = 18
+
+@derive(Copy)
+pub struct Piece { pub mesh: bloodshot.MeshId, pub skin: u64 }
+
+/// One growing mesh for each skin.
+pub struct Shop { pub m: Vec<bloodshot.Mesh3D> }
+
+pub fn open_shop() -> Shop {
+    let s = Shop { m: [] }
+    for _ in 0..SKINS { s.m.push(bloodshot.Mesh3D {}) }
+    s
+}
+
+pub fn Shop.close(move s: Shop, mut g: bloodshot.Geometry3D) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let skin: u64 = 0
+    for mesh in s.m {
+        if mesh.positions.len() > 0 { out.push(Piece { mesh: g.add(mesh.clone()), skin }) }
+        skin += 1
+    }
+    out
+}
+
+priv fn box(mut s: Shop, skin: u64, cx: f32, cy: f32, cz: f32, w: f32, h: f32, d: f32) {
+    s.m[skin].push_beveled_box(v(w, h, d), std.f32.min(0.012, std.f32.min(w, std.f32.min(h, d)) * 0.3), 2, bloodshot.Transform3D.at(v(cx, cy, cz)))
+}
+priv fn rod(mut s: Shop, skin: u64, a: bloodshot.V3, b: bloodshot.V3, r: f32) {
+    s.m[skin].push_tube(a, b, bloodshot.TubeOptions { r0: r, r1: r, segments: 24, cap: true })
+}
+priv fn knob(mut s: Shop, skin: u64, c: bloodshot.V3, r: f32) {
+    s.m[skin].push_mesh(bloodshot.Mesh3D.icosphere(r, 3u32), bloodshot.Transform3D.at(c))
+}
+/// A pipe with swept elbows and bolted flanges.
+priv fn pipe(mut s: Shop, skin: u64, pts: [bloodshot.V3], r: f32, flange: f32) {
+    for i in 0..pts.len() - 1 {
+        let a = pts[i]
+        let b = pts[i + 1]
+        rod(mut s, skin, a, b, r)
+        if i > 0 { knob(mut s, skin, a, r * 1.10) }
+        let long = b.sub(a).length()
+        let n = std.f32.max(std.f32.floor(long / flange), 1.0)
+        for k in 1..n.to_u64() + 1 {
+            let c = a.lerp(b, (k.to_f32() - 0.5) / n)
+            let u = b.sub(a).unit().mul(0.022)
+            rod(mut s, skin, c.sub(u), c.add(u), r * 1.42)
+        }
+    }
+}
+/// Raw rough-sawn beam, a little crooked.
+priv fn beam(mut s: Shop, skin: u64, a: bloodshot.V3, b: bloodshot.V3, w: f32, h: f32, seed: f32) {
+    let d = b.sub(a)
+    let xf = bloodshot.Transform3D.align_y(a.lerp(b, 0.5), d).rotated_about(d.unit(), (hash(seed) - 0.5) * 0.10)
+    s.m[skin].push_beveled_box(v(w * (0.95 + 0.1 * hash(seed + 1.0)), d.length(), h), 0.014, 2, xf)
+}
+
+// ---- hewn places --------------------------------------------------------------------------------
+
+/// A tunnel section: straight walls to `spring`, then a round roof. Negative inside.
+priv fn vault(x: f32, y: f32, half: f32, spring: f32) -> f32 {
+    if y < spring { std.f32.abs(x) - half } else { std.f32.sqrt(x * x + (y - spring) * (y - spring)) - half }
+}
+priv fn slab3(p: bloodshot.V3, lo: bloodshot.V3, hi: bloodshot.V3) -> f32 {
+    std.f32.max(std.f32.max(std.f32.max(lo.x - p.x, p.x - hi.x), std.f32.max(lo.y - p.y, p.y - hi.y)), std.f32.max(lo.z - p.z, p.z - hi.z))
+}
+
+/// The crack in the roof of the furnace room, that goes up to where the wizard is. Negative in the air.
+priv fn split(p: bloodshot.V3) -> f32 { std.f32.max(0.0 - world.rift(p.x, p.z) + 0.05 * world.smooth(5.6, 6.7, p.y), std.f32.max(4.6 - p.y, p.y - 6.75)) }
+/// Each underground room by itself, without the ways in and out. Negative in the air.
+priv fn den(room: u64, p: bloodshot.V3) -> f32 {
+    match room {
+        world.MOUTH => {
+            let cave = std.f32.max(vault(p.x - world.CAVE_X, p.y, 1.36, 1.30), std.f32.max(-11.8 - p.z, p.z + 6.0))
+            std.f32.max(cave, 0.0 - p.y)
+        }
+        world.TUNNEL => {
+            let d = std.f32.max(vault(p.x - world.tunnel_x(p.z), p.y, 1.36, 1.30), 0.0 - p.y)
+            d = std.f32.max(d, std.f32.max(-13.6 - p.z, p.z - 2.4))
+            // a shaft up to the snow, stopped with ice, that lets a little of the night in
+            let q = world.VENT
+            std.f32.min(d, std.f32.max(std.f32.sqrt((p.x - q.x) * (p.x - q.x) + (p.z - q.z) * (p.z - q.z)) - 0.34, std.f32.max(2.2 - p.y, p.y - 4.2)))
+        }
+        world.GATE => {
+            let d = std.f32.max(std.f32.max(vault(p.x - 0.5, p.y, 4.1, 0.9), 0.0 - p.y), std.f32.max(-8.0 - p.z, p.z - 2.4))
+            let run = slab3(p, v(world.GATE_X - 1.22, -1.15, -15.0), v(world.GATE_X + 1.22, 0.4, -0.6))
+            let way = std.f32.max(vault(p.x - world.GATE_X, p.y, 1.22, 0.62), std.f32.max(-1.15 - p.y, std.f32.max(-15.0 - p.z, p.z + 7.0)))
+            std.f32.min(d, std.f32.min(run, way))
+        }
+        world.FURNACE => std.f32.min(std.f32.max(std.f32.max(vault(p.x, p.y, 5.1, 0.7), 0.0 - p.y), std.f32.max(-10.1 - p.z, p.z - 2.4)), split(p))
+        _ => 1.0
+    }
+}
+
+/// The steps up to the wizard, and the landing at the top: how far above them something is, `z` metres short of the corner.
+priv fn treads(z: f32, y: f32) -> f32 {
+    let best = y + world.RISE * world.STEPS.to_f32()
+    for i in 0..world.STEPS {
+        let k = i.to_f32()
+        let a = z - world.LANDING - world.TREAD * k
+        let b = y + world.RISE * k
+        best = std.f32.min(best, if a > 0.0 && b > 0.0 { std.f32.sqrt(a * a + b * b) } else { std.f32.max(a, b) })
+    }
+    best
+}
+/// The air in the wizard's stairs and the passage at the top of them, which are cut out of solid ice. Negative in the air; `q` is
+/// from the corner at the top, in the mountain. The furnace room has them, and the cavern has them, and they are the same.
+pub fn stairwell(room: u64, q: world.P3) -> f32 {
+    let w = world.WAYS[3]
+    let off = w.off_in(room, q)
+    let up = q.x * w.side < w.long * 0.5
+    let rise = if up { world.stair_slope(q.z) } else { 0.0 }
+    // it is a little narrower where it comes out over the cavern
+    let out = (q.x - w.side * w.long) * w.dir.x + q.z * w.dir.z
+    let half = world.WAY_HALF - (if up { 0.0f32 } else { 0.16 * world.smooth(4.7, 5.2, out) })
+    let tube = vault(off, q.y - rise, half, world.WAY_SPRING)
+    // worn in the middle by whoever built them
+    let floor = if up { treads(q.z, q.y + 0.016 * std.f32.exp(0.0 - q.x * q.x * 9.0)) } else { q.y }
+    std.f32.max(tube, 0.0 - floor)
+}
+/// The bare rock of a passage. Negative in the air.
+priv fn bore(w: world.Way, room: u64, q: world.P3) -> f32 {
+    let off = w.off_in(room, q)
+    if w.b != world.CAVERN { return std.f32.max(vault(off, q.y, world.WAY_HALF, world.WAY_SPRING), 0.0 - q.y) }
+    let rise = if q.x * w.side < w.long * 0.5 { world.stair_slope(q.z) } else { 0.0 }
+    std.f32.max(vault(off, q.y - rise, world.WAY_HALF + 0.24, world.WAY_SPRING), rise - 0.34 - q.y)
+}
+/// All the passages that meet in a room.
+priv fn bores(room: u64, p: bloodshot.V3) -> f32 {
+    let g = world.abroad(room, q3(p))
+    let best: f32 = 100.0
+    for w in world.WAYS { if w.a == room || w.b == room { best = std.f32.min(best, bore(w, room, w.from(g))) } }
+    best
+}
+/// Everything that is empty in and about a room.
+priv fn hollow(room: u64, p: bloodshot.V3) -> f32 { smin(den(room, p), bores(room, p), 0.22) }
+priv fn smax(a: f32, b: f32, k: f32) -> f32 { 0.0 - smin(0.0 - a, 0.0 - b, k) }
+
+/// Height of the snow outside.
+priv fn drift(x: f32, z: f32) -> f32 {
+    let n = bloodshot.Noise { seed: 12u32 }
+    let calm = world.smooth(0.6, 2.2, world.channel_gap(x, z))
+    let g = 0.16 * n.fbm2(x * 0.35, z * 0.35, 4u32) * (0.35 + 0.65 * calm)
+    g += world.smooth(-8.4, -11.4, z) * 0.9 * world.smooth(1.2, 2.6, std.f32.abs(x - world.CAVE_X)) * world.smooth(0.5, 1.4, world.channel_gap(x, z)) * world.smooth(5.2, 4.4, x)
+    let far = std.f32.max(z - 2.6, 0.0)
+    g -= far * far * 0.050
+    // it blows into the mine only so far
+    g - 0.42 * world.smooth(-9.6, -12.2, z) * world.smooth(2.4, 1.6, std.f32.abs(x - world.CAVE_X))
+}
+
+priv fn cliff(p: bloodshot.V3) -> f32 {
+    let n = bloodshot.Noise { seed: 33u32 }
+    let big = n.fbm3(p.x * 0.20, p.y * 0.12, 2.0, 4u32)
+    let face = -10.6 - p.y * 0.30 + big * 2.6 - world.smooth(2.2, 0.4, std.f32.abs(p.x - world.LIFT.x)) * 0.8
+    let d = (p.z - face) * 0.72
+    // columns split by frost
+    let c = n.worley3(p.x * 0.55, p.y * 0.20, p.z * 0.55)
+    d = d - 0.42 * (0.55 - c.f1.value) + 0.16 * world.smooth(0.16, 0.0, c.f2_minus_f1.value)
+    let drain = std.f32.max(vault(p.x - 0.72, p.y + 0.9, 0.55, 0.45), std.f32.max(-13.2 - p.z, p.z + 6.0))
+    std.f32.max(d, 0.0 - std.f32.min(hollow(world.MOUTH, p), drain))
+}
+
+@derive(Copy)
+pub struct RoomRock { pub room: u64 }
+
+impl bloodshot.SdfField for RoomRock {
+    fn dist(f: RoomRock, p: bloodshot.V3) -> f32 {
+        // the rock is one, whichever room it is seen from
+        let n = bloodshot.Noise { seed: 60u32 }
+        let g = world.abroad(f.room, q3(p))
+        let d = if f.room == world.MOUTH { cliff(p) } else { 0.0 - hollow(f.room, p) }
+        if std.f32.abs(d) > 0.6 { return d * 0.8 }
+        // hewn: broad planes with fresh edges, and the marks of picks
+        let c = n.worley3(g.x * 1.5, g.y * 1.5, g.z * 1.5)
+        let block = (c.f1.value - 0.5) * 0.17 - world.smooth(0.10, 0.0, c.f2_minus_f1.value) * 0.05
+        let fine = n.fbm3(g.x * 4.2, g.y * 4.2, g.z * 4.2, 4u32) * 0.050
+        // underfoot it is trodden flat
+        let indoors = if f.room == world.MOUTH { world.smooth(-9.2, -10.6, p.z) * world.smooth(0.7, 0.3, hollow(f.room, p)) } else { 1.0f32 }
+        let flat = world.mix(1.0, world.mix(0.22, 1.0, world.smooth(0.02, 0.30, p.y)), indoors)
+        (d - (block + fine) * flat) * 0.74
+    }
+}
+
+@derive(Copy)
+pub struct RoomSnow { pub room: u64 }
+
+impl bloodshot.SdfField for RoomSnow {
+    fn dist(_f: RoomSnow, p: bloodshot.V3) -> f32 {
+        let n = bloodshot.Noise { seed: 13u32 }
+        let top = drift(p.x, p.z)
+        let d = (p.y - top) * 0.62
+        // the channel is cut straight down through it, with a soft lip
+        let gap = world.channel_gap(p.x, p.z) - 0.57 - 0.04 * n.fbm2(p.x * 1.7, p.z * 1.7, 3u32)
+        let dug = std.f32.max(gap, (top - 1.10 - p.y) * 0.8)
+        let e = std.f32.max(0.09 - std.f32.abs(d + dug), 0.0) / 0.09
+        d = std.f32.max(d, 0.0 - dug) + e * e * 0.0225
+        if std.f32.abs(d) > 0.5 { return d }
+        // boot prints to the mouth and to the lift
+        let print: f32 = 0.0
+        for i in 0..14u64 {
+            let t = i.to_f32() / 13.0
+            let side = if i % 2 == 0 { 0.11f32 } else { -0.11f32 }
+            let x = world.mix(-0.4, world.CAVE_X, t) + side
+            let z = world.mix(-2.2, -9.6, t)
+            let r = std.f32.sqrt((p.x - x) * (p.x - x) * 3.2 + (p.z - z) * (p.z - z))
+            print = std.f32.max(print, world.smooth(0.17, 0.10, r))
+        }
+        d + print * 0.050 + n.fbm3(p.x * 2.6, p.y * 2.6, p.z * 2.6, 3u32) * 0.022 + n.fbm3(p.x * 14.0, p.y * 14.0, p.z * 14.0, 2u32) * 0.004
+    }
+}
+
+@derive(Copy)
+pub struct RoomIce { pub room: u64 }
+/// The middle of the sealed hatch, in the furnace room.
+const HATCH: bloodshot.V3 = bloodshot.V3 { x: -4.62, y: 1.18, z: -5.9 }
+
+/// Hanging ice along a line of the roof.
+priv fn fringe(p: bloodshot.V3, room: u64, count: u64, lo: bloodshot.V3, hi: bloodshot.V3, long: f32, seed: f32) -> f32 {
+    let best: f32 = 100.0
+    for i in 0..count {
+        let k = seed + i.to_f32()
+        let x = world.mix(lo.x, hi.x, hash(k))
+        let z = world.mix(lo.z, hi.z, hash(k * 1.7 + 0.4))
+        if std.f32.abs(p.x - x) > 0.7 || std.f32.abs(p.z - z) > 0.7 { continue }
+        // no ice grows through wood: the tunnel's timbers stand every two metres and a bit
+        if room == world.TUNNEL && z > -12.0 && z < 0.6 { let t = std.f32.fract((0.2 - z) / 2.35 + 0.5) - 0.5; if std.f32.abs(t) * 2.35 < 0.19 { continue } }
+        // find the roof by marching up
+        let y: f32 = 1.4
+        for _ in 0..26u64 {
+            let h = if room == world.MOUTH { vault(x - world.CAVE_X, y, 1.36, 1.30) } else { den(room, v(x, y, z)) }
+            if h > -0.03 { break }
+            y += std.f32.max(0.0 - h, 0.04) * 0.8
+        }
+        let len = long * (0.25 + 0.75 * hash(k * 2.3) * hash(k * 3.9 + 1.0) * 1.8)
+        best = smin(best, limb(p, v(x, y + 0.12, z), v(x + 0.02, y - len, z), 0.05 + len * 0.055, 0.004), 0.10)
+    }
+    best
+}
+
+/// The same along the roof of a passage: the same icicles from whichever of its two rooms it is seen.
+priv fn way_fringe(p: bloodshot.V3, room: u64) -> f32 {
+    let best: f32 = 100.0
+    let g = world.abroad(room, q3(p))
+    for w in world.WAYS {
+        if w.a != room && w.b != room { continue }
+        let q = w.from(g)
+        for i in 0..52u64 {
+            let k = 300.0 + w.a.to_f32() * 60.0 + i.to_f32()
+            let along = world.mix(0.2 - w.near, w.long + w.far - 0.2, hash(k))
+            let across = (hash(k * 1.7 + 0.4) - 0.5) * 1.8
+            // no ice grows through wood
+            if timbered(w, along) { continue }
+            let at = if along < 0.0 { world.p3(across, 0.0, 0.0 - along) } else if along < w.long { world.p3(w.side * along, 0.0, across) } else { let l = along - w.long; world.p3(w.side * w.long + w.dir.x * l + w.dir.z * across, 0.0, w.dir.z * l - w.dir.x * across) }
+            if std.f32.abs(q.x - at.x) > 0.5 || std.f32.abs(q.z - at.z) > 0.5 { continue }
+            let off = w.off_in(room, at)
+            if off > 0.98 { continue }
+            let rise = if w.b == world.CAVERN && at.x * w.side < w.long * 0.5 { world.stair_slope(at.z) } else { 0.0 }
+            let top = rise + world.WAY_SPRING + std.f32.sqrt(world.WAY_HALF * world.WAY_HALF - off * off)
+            // none that he would have to stoop for
+            let len = std.f32.min(0.40 * (0.25 + 0.75 * hash(k * 2.3) * hash(k * 3.9 + 1.0) * 1.8), std.f32.max(top - rise - 1.88, 0.06))
+            best = smin(best, limb(v(q.x, q.y, q.z), v(at.x, top + 0.10, at.z), v(at.x + 0.02, top - len, at.z), 0.035 + len * 0.055, 0.004), 0.08)
+        }
+    }
+    best
+}
+/// How much ice there is on the walls of each passage: more, the nearer to the wizard.
+const RIMED: [f32; 4] = [0.0, 0.05, 0.10, 0.0]
+/// Where the air of the passages ends and the ice on their walls begins. Negative in the ice and the rock behind it.
+priv fn way_sheet(p: bloodshot.V3, room: u64, n: bloodshot.Noise) -> f32 {
+    let best: f32 = -100.0
+    let g = world.abroad(room, q3(p))
+    for i in 0..world.WAYS.len() {
+        let w = world.WAYS[i]
+        if w.a != room && w.b != room { continue }
+        let q = w.from(g)
+        let d = if w.b == world.CAVERN { 0.0 - stairwell(room, q) } else { let c = n.fbm3(g.x * 0.42, g.y * 0.30, g.z * 0.42, 3u32); 0.0 - bore(w, room, q) - coat(c + RIMED[i]) - 0.12 * world.smooth(0.05, 0.45, c + RIMED[i]) * world.smooth(0.3, 1.4, q.y) }
+        best = std.f32.max(best, d)
+    }
+    best
+}
+/// And on the floor of them, as far as they reach into the rock: elsewhere it is the room's own.
+priv fn way_floor(p: bloodshot.V3, room: u64, n: bloodshot.Noise, own: f32) -> f32 {
+    let g = world.abroad(room, q3(p))
+    let k = world.smooth(-0.15, 0.20, den(room, p) - bores(room, p))
+    if k <= 0.0 { own } else { world.mix(own, g.y - 0.012 - 0.055 * n.fbm3(g.x * 0.8, 0.0, g.z * 0.8, 3u32), k) }
+}
+
+/// Thickness of wall ice: enough to cover the rock, or none over a broad patch, never a thin skin with flecks.
+priv fn coat(k: f32) -> f32 { world.mix(-0.22, 0.17, world.smooth(-0.10, 0.02, k)) }
+
+impl bloodshot.SdfField for RoomIce {
+    fn dist(f: RoomIce, p: bloodshot.V3) -> f32 {
+        let n = bloodshot.Noise { seed: 71u32 }
+        let ways = way_sheet(p, f.room, n)
+        let d: f32 = 100.0
+        match f.room {
+            world.MOUTH => {
+                // none where the snow blows in; it begins where the wind stops
+                let sheet = smin(smax(0.22 - den(f.room, p), ways, 0.15), way_floor(p, f.room, n, p.y + 0.4), 0.14)
+                d = std.f32.max(smin(sheet, way_fringe(p, f.room), 0.10), std.f32.min(bores(f.room, p) - 0.3, 100.0))
+                d = smin(d, fringe(p, f.room, 34, v(world.CAVE_X - 1.3, 0.0, -9.9), v(world.CAVE_X + 1.3, 0.0, -8.9), 0.9, 3.0), 0.05)
+                // a fall frozen down the cliff between the cave and the lift
+                let fx = p.x - 1.45 - 0.25 * std.f32.sin(p.y * 0.8)
+                let fall = std.f32.max(std.f32.abs(fx) - 0.75 - 0.12 * std.f32.sin(p.y * 2.0), cliff(p) - 0.22 - 0.10 * std.f32.abs(std.f32.sin(fx * 11.0 + n.fbm3(p.x, p.y * 0.4, p.z, 2u32) * 3.0)))
+                // it hangs on the outside of the mountain, and not in the passage behind it
+                fall = std.f32.max(fall, 0.45 - bores(f.room, p))
+                d = smin(d, std.f32.max(fall, 0.4 - p.y), 0.1)
+            }
+            world.TUNNEL => {
+                let h = hollow(f.room, p)
+                let x = p.x - world.tunnel_x(p.z)
+                // seepage has frozen to the right wall and run across the floor
+                let sheet = 0.0 - den(f.room, p) - coat(n.fbm3(p.z * 0.45, p.y * 0.30, 1.0, 3u32) + 0.13) - 0.10 * world.smooth(-0.2, 0.9, x)
+                let floor = p.y - 0.030 - 0.055 * n.fbm3(p.x * 0.9, 0.0, p.z * 0.7, 3u32) - 0.10 * world.smooth(0.6, 1.4, x)
+                // it thins out toward the dry side, and never in a straight line
+                sheet += 0.46 * world.smooth(0.62, -0.30, x + 0.55 * n.fbm3(p.z * 0.9, p.y * 0.5, 7.0, 3u32))
+                // what stops the shaft
+                let q = world.VENT
+                sheet = std.f32.min(sheet, std.f32.max(egg(p, v(q.x, q.y + 0.62, q.z), v(0.42, 0.34, 0.42)), h - 0.3))
+                d = smin(smax(sheet, ways, 0.15), way_floor(p, f.room, n, floor), 0.16)
+                d = smin(d, fringe(p, f.room, 62, v(-1.2, 0.0, -13.3), v(1.9, 0.0, 2.2), 0.62, 11.0), 0.10)
+                d = smin(d, way_fringe(p, f.room), 0.10)
+                d = std.f32.max(d, h - 0.3)
+            }
+            world.GATE => {
+                let h = hollow(f.room, p)
+                let across = std.f32.abs(p.x - world.GATE_X)
+                // the channel is frozen solid, and heaped against the gate
+                let heap = 1.05 * world.smooth(-5.4, -7.2, p.z) * (0.75 + 0.35 * n.fbm2(p.x * 1.4, 3.0, 3u32))
+                let bed = p.y + 0.62 - heap - 0.07 * n.fbm3(p.x * 1.1, 0.0, p.z * 1.1, 3u32)
+                d = std.f32.max(bed, std.f32.max(across - 1.26, 0.0 - 7.42 - p.z))
+                let c = n.fbm3(p.x * 0.35, p.y * 0.22, p.z * 0.35, 3u32)
+                let sheet = 0.0 - den(f.room, p) - coat(c + 0.15) - 0.26 * world.smooth(0.05, 0.45, c) * world.smooth(0.3, 1.4, p.y)
+                d = smin(d, smax(sheet, ways, 0.15), 0.2)
+                let floor = way_floor(p, f.room, n, p.y - 0.018 - 0.040 * n.fbm3(p.x * 0.8, 0.0, p.z * 0.8, 3u32))
+                if across > 1.1 || p.z > 2.0 { d = smin(d, floor, 0.12) }
+                d = smin(d, fringe(p, f.room, 120, v(-3.4, 0.0, -7.9), v(4.4, 0.0, 1.5), 1.15, 23.0), 0.12)
+                d = smin(d, way_fringe(p, f.room), 0.10)
+                d = std.f32.max(d, h - 0.3)
+            }
+            world.FURNACE => {
+                let h = hollow(f.room, p)
+                let c = n.fbm3(p.x * 0.30, p.y * 0.20, p.z * 0.30, 3u32)
+                let sheet = 0.0 - den(f.room, p) - coat(c + 0.13) - 0.40 * world.smooth(0.05, 0.45, c) * world.smooth(0.2, 1.6, p.y)
+                let floor = p.y - 0.018 - 0.050 * n.fbm3(p.x * 0.7, 0.0, p.z * 0.7, 3u32)
+                if p.z > 0.0 { floor = way_floor(p, f.room, n, floor) }
+                d = smin(smax(sheet, ways, 0.15), floor, if p.z < -9.6 { 0.03 } else { 0.2 })
+                d = smin(d, fringe(p, f.room, 150, v(-4.6, 0.0, -10.4), v(4.6, 0.0, 1.5), 1.4, 41.0), 0.12)
+                // it stands in a thick ring round the hatch, whole on top, and is heaped over the foot of it
+                let hz = p.z - HATCH.z
+                let hy = p.y - HATCH.y
+                let ring = 1.09 + 0.07 * n.fbm3(p.x * 2.0, p.y * 2.2, p.z * 2.2, 3u32) - std.f32.sqrt(hz * hz + hy * hy)
+                d = smax(d, std.f32.min(ring, p.x - HATCH.x + 0.10), 0.07)
+                d = smin(d, egg(p, v(HATCH.x + 0.02, 0.08, HATCH.z + 0.10), v(0.42, 0.56, 1.25)) + 0.05 * n.fbm3(p.x * 3.0, p.y * 3.0, p.z * 3.0, 3u32), 0.12)
+                d = smin(d, way_fringe(p, f.room), 0.10)
+                d = smax(d, 0.0 - split(p), 0.06)
+                d = std.f32.max(d, h - 0.3)
+            }
+            _ => {}
+        }
+        weathered(d, n, world.abroad(f.room, q3(p)))
+    }
+}
+/// What the air has done to the face of the ice.
+pub fn weathered(d: f32, n: bloodshot.Noise, g: world.P3) -> f32 {
+    if std.f32.abs(d) > 0.3 { return d * 0.8 }
+    let dish = (0.5 - n.worley3(g.x * 2.4, g.y * 1.5, g.z * 2.4).f1.value) * 0.045
+    (d + dish - std.f32.abs(n.fbm3(g.x * 5.0, g.y * 2.6, g.z * 5.0, 3u32)) * 0.016) * 0.78
+}
+
+/// The fastest any carved field changes per metre, with room to spare.
+const STEEP: f32 = 4.0
+
+/// A carved shape in as many pieces, one behind the other, as the mesher can take; the pieces meet on the same grid.
+priv fn hewn<F: bloodshot.SdfField + std.Copy + std.Shareable>(f: F, lo: bloodshot.V3, hi: bloodshot.V3, cell: f32) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let whole = bloodshot.Mesh3D {}
+    let nx = ((hi.x - lo.x) / cell).to_u32() + 1
+    let ny = ((hi.y - lo.y) / cell).to_u32() + 1
+    let all = ((hi.z - lo.z) / cell).to_u32() + 1
+    let at: u32 = 0
+    while at < all {
+        let n = std.num.min(all - at, 1000)
+        let grid = bloodshot.SdfGrid {
+            min: v(lo.x, lo.y, lo.z + at.to_f32() * cell), max: v(lo.x + nx.to_f32() * cell, lo.y + ny.to_f32() * cell, lo.z + (at + n).to_f32() * cell)
+            nx, ny, nz: n, lipschitz: STEEP
+        }
+        let part = bloodshot.sdf_mesh_field_par<F>(f, grid, 0u32)?
+        whole.push_mesh(part.mesh, bloodshot.Transform3D {})
+        at += n
+    }
+    move whole
+}
+
+priv fn within(p: bloodshot.V3, lo: bloodshot.V3, hi: bloodshot.V3) -> bool { p.x > lo.x && p.y > lo.y && p.z > lo.z && p.x < hi.x && p.y < hi.y && p.z < hi.z }
+/// A shape less what of it lies wholly inside a box.
+priv fn without(m: bloodshot.Mesh3D, lo: bloodshot.V3, hi: bloodshot.V3) -> bloodshot.Mesh3D {
+    let left: Vec<u32> = []
+    let i: u64 = 0
+    while i + 2 < m.indices.len() {
+        let (a, b, c) = (m.indices[i], m.indices[i + 1], m.indices[i + 2])
+        if !(within(m.positions[a.to_u64()], lo, hi) && within(m.positions[b.to_u64()], lo, hi) && within(m.positions[c.to_u64()], lo, hi)) { left.push(a); left.push(b); left.push(c) }
+        i += 3
+    }
+    bloodshot.Mesh3D { positions: m.positions.clone(), normals: m.normals.clone(), uvs: m.uvs.clone(), indices: move left }
+}
+
+priv fn hew(mut g: bloodshot.Geometry3D, mut out: Vec<Piece>, room: u64, fine: f32) needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let (lo, hi) = match room {
+        world.MOUTH => (v(-9.0, -2.6, -23.4), v(9.5, 12.5, 9.0))
+        world.TUNNEL => (v(-7.2, -0.5, -25.2), v(6.6, 4.4, 14.0))
+        world.GATE => (v(-5.8, -1.8, -19.6), v(10.4, 5.5, 14.0))
+        _ => (v(-14.0, -0.5, -18.4), v(5.6, 6.9, 14.0))
+    }
+    let cell = (if room == world.MOUTH { 0.042f32 } else if room == world.TUNNEL { 0.017f32 } else { 0.027f32 }) / fine
+    if room == world.MOUTH {
+        // the mountainside is coarse; the passage in it is cut as finely as the tunnel it leads to, and laps over a little
+        let (a, b) = (v(-5.0, -0.7, -23.4), v(6.6, 4.4, -12.3))
+        let close = 0.017 / 0.8
+        let rock = without(hewn<RoomRock>(RoomRock { room }, lo, hi, cell)?, a, b)
+        rock.push_mesh(hewn<RoomRock>(RoomRock { room }, a.add(v(-0.05, -0.05, 0.0)), b.add(v(0.05, 0.05, 0.05)), close)?, bloodshot.Transform3D {})
+        let ice = without(hewn<RoomIce>(RoomIce { room }, lo, hi, cell)?, a, b)
+        ice.push_mesh(hewn<RoomIce>(RoomIce { room }, a.add(v(-0.05, -0.05, 0.0)), b.add(v(0.05, 0.05, 0.05)), close)?, bloodshot.Transform3D {})
+        out.push(Piece { mesh: g.add(rock), skin: ROCK })
+        out.push(Piece { mesh: g.add(ice), skin: ICE })
+    } else {
+        out.push(Piece { mesh: g.add(hewn<RoomRock>(RoomRock { room }, lo, hi, cell)?), skin: ROCK })
+        out.push(Piece { mesh: g.add(hewn<RoomIce>(RoomIce { room }, lo, hi, cell)?), skin: ICE })
+    }
+    if room == world.MOUTH { out.push(Piece { mesh: g.add(sculpt_steep<RoomSnow>(RoomSnow { room }, v(-9.0, -3.4, -13.0), v(9.5, 1.8, 9.0), 0.030 / fine, STEEP)?), skin: SNOW }) }
+}
+
+// ---- furniture ----------------------------------------------------------------------------------
+
+/// Nell's mark: three taps and an arrow, in chalk, on the plane z = c.z.
+priv fn chalk(mut s: Shop, c: bloodshot.V3, size: f32, right: bool) {
+    let f = if right { 1.0f32 } else { -1.0f32 }
+    let k = size
+    let w = 0.0075 * std.f32.max(k, 0.7)
+    for i in 0..3u64 {
+        let x = c.x + (i.to_f32() - 2.6) * 0.050 * k * f
+        s.m[CHALK].push_strut(v(x, c.y - 0.055 * k, c.z), v(x + 0.008 * k, c.y + 0.055 * k, c.z), w, 0.0012)
+    }
+    let a = v(c.x + 0.01 * k * f, c.y, c.z)
+    let b = v(c.x + 0.17 * k * f, c.y + 0.012 * k, c.z)
+    s.m[CHALK].push_strut(a, b, w, 0.0012)
+    s.m[CHALK].push_strut(b, b.add(v(-0.055 * k * f, 0.045 * k, 0.0)), w, 0.0012)
+    s.m[CHALK].push_strut(b, b.add(v(-0.060 * k * f, -0.040 * k, 0.0)), w, 0.0012)
+}
+
+/// The same on a post beside the way, where the arrow points on: up. It has to stay on the wood.
+priv fn chalk_on(mut s: Shop, c: bloodshot.V3, k: f32) {
+    let w = 0.0068 * k
+    let lines: [[f32; 4]; 6] = [
+        [-0.041, 0.022, -0.030, 0.148], [-0.004, 0.026, 0.007, 0.142], [0.032, 0.030, 0.043, 0.148]
+        [0.002, -0.135, -0.001, -0.012], [-0.001, -0.010, -0.036, -0.050], [0.001, -0.011, 0.035, -0.053]
+    ]
+    for l in lines { s.m[CHALK].push_strut(v(c.x + k * l[0], c.y + k * l[1], c.z), v(c.x + k * l[2], c.y + k * l[3], c.z), w, 0.0012) }
+}
+
+/// A miner's lantern hanging from `top`; returns where its flame is.
+priv fn lantern(mut s: Shop, top: bloodshot.V3) -> bloodshot.V3 {
+    let c = top.add(v(0.0, -0.34, 0.0))
+    rod(mut s, IRON, top, c.add(v(0.0, 0.17, 0.0)), 0.006)
+    lamp_body(mut s, c)
+}
+/// The lantern itself, about its middle.
+priv fn lamp_body(mut s: Shop, c: bloodshot.V3) -> bloodshot.V3 {
+    s.m[IRON].push_tube(c.add(v(0.0, 0.095, 0.0)), c.add(v(0.0, 0.165, 0.0)), bloodshot.TubeOptions { r0: 0.085, r1: 0.022, segments: 24, cap: true })
+    s.m[IRON].push_tube(c.add(v(0.0, -0.135, 0.0)), c.add(v(0.0, -0.095, 0.0)), bloodshot.TubeOptions { r0: 0.080, r1: 0.070, segments: 24, cap: true })
+    for i in 0..4u64 {
+        let a = (i.to_f32() + 0.5) * std.f32.TAU / 4.0
+        let o = v(std.f32.cos(a) * 0.066, 0.0, std.f32.sin(a) * 0.066)
+        rod(mut s, IRON, c.add(o).add(v(0.0, -0.10, 0.0)), c.add(o).add(v(0.0, 0.10, 0.0)), 0.0045)
+    }
+    s.m[LAMP].push_mesh(bloodshot.Mesh3D.icosphere(0.024, 3u32), bloodshot.Transform3D.at(c.add(v(0.0, -0.03, 0.0))).scaled(0.7, 1.6, 0.7))
+    c.add(v(0.0, -0.03, 0.0))
+}
+
+/// The thermal pod: a brass capsule the size of a small loaf, with a glass sleeve that glows.
+pub fn pod_mesh(mut g: bloodshot.Geometry3D) -> (bloodshot.MeshId, bloodshot.MeshId) {
+    let shell: Vec<bloodshot.Profile3D> = [
+        bloodshot.profile3d(0.0, -0.105), bloodshot.profile3d(0.018, -0.104), bloodshot.profile3d(0.034, -0.096), bloodshot.profile3d(0.044, -0.080)
+        bloodshot.profile3d(0.047, -0.062), bloodshot.profile3d(0.050, -0.060), bloodshot.profile3d(0.050, -0.046), bloodshot.profile3d(0.046, -0.044)
+        bloodshot.profile3d(0.0405, -0.040), bloodshot.profile3d(0.0405, -0.036)
+    ]
+    let brass = bloodshot.Mesh3D.lathe_profile(shell.view_of(), bloodshot.LatheOptions { segments: 48u32, crease_deg: 28.0 })
+    let half = brass.clone()
+    brass.push_mesh(half, bloodshot.Transform3D {}.scaled(1.0, -1.0, 1.0))
+    // cage bars over the sleeve, a cap stud and a carrying ring
+    for i in 0..6u64 {
+        let a = i.to_f32() * std.f32.TAU / 6.0
+        let o = v(std.f32.cos(a) * 0.0455, 0.0, std.f32.sin(a) * 0.0455)
+        brass.push_tube(o.add(v(0.0, -0.050, 0.0)), o.add(v(0.0, 0.050, 0.0)), bloodshot.TubeOptions { r0: 0.0035, r1: 0.0035, segments: 10, cap: true })
+    }
+    brass.push_tube(v(0.0, 0.102, 0.0), v(0.0, 0.118, 0.0), bloodshot.TubeOptions { r0: 0.013, r1: 0.010, segments: 20, cap: true })
+    brass.push_mesh(bloodshot.mesh_torus(0.020, 0.0032, 40, 12), bloodshot.Transform3D.at(v(0.0, 0.136, 0.0)).pitch(1.5708))
+    let sleeve = bloodshot.Mesh3D {}
+    sleeve.push_tube(v(0.0, -0.041, 0.0), v(0.0, 0.041, 0.0), bloodshot.TubeOptions { r0: 0.038, r1: 0.038, segments: 40, cap: true })
+    (g.add(brass), g.add(sleeve))
+}
+
+/// A plain hand-and-a-half sword along +Y: hilt at the origin, 1.05 m of blade.
+pub fn sword_mesh(mut g: bloodshot.Geometry3D) -> (bloodshot.MeshId, bloodshot.MeshId) {
+    let b = bloodshot.Mesh3D {}
+    // four long facets meeting at the ridge and the edges
+    let w: [f32; 3] = [0.026, 0.021, 0.0]
+    let y: [f32; 3] = [0.12, 0.98, 1.09]
+    let t: [f32; 3] = [0.0052, 0.0040, 0.0]
+    for i in 0..2u64 {
+        for side in 0..2u64 {
+            let z = if side == 0 { 1.0f32 } else { -1.0f32 }
+            for half in 0..2u64 {
+                let x = if half == 0 { 1.0f32 } else { -1.0f32 }
+                let p0 = v(0.0, y[i], t[i] * z)
+                let p1 = v(w[i] * x, y[i], 0.0)
+                let p2 = v(w[i + 1] * x, y[i + 1], 0.0)
+                let p3 = v(0.0, y[i + 1], t[i + 1] * z)
+                let q4 = if z * x > 0.0 { [p0, p1, p2, p3] } else { [p0, p3, p2, p1] }
+                b.push_quad(q4, bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+            }
+        }
+    }
+    let h = bloodshot.Mesh3D {}
+    h.push_tube(v(-0.095, 0.112, 0.0), v(0.095, 0.112, 0.0), bloodshot.TubeOptions { r0: 0.0085, r1: 0.0085, segments: 16, cap: true })
+    h.push_mesh(bloodshot.Mesh3D.icosphere(0.013, 3u32), bloodshot.Transform3D.at(v(-0.098, 0.112, 0.0)))
+    h.push_mesh(bloodshot.Mesh3D.icosphere(0.013, 3u32), bloodshot.Transform3D.at(v(0.098, 0.112, 0.0)))
+    h.push_tube(v(0.0, -0.060, 0.0), v(0.0, 0.110, 0.0), bloodshot.TubeOptions { r0: 0.0125, r1: 0.0140, segments: 20, cap: true })
+    h.push_mesh(bloodshot.Mesh3D.icosphere(0.022, 3u32), bloodshot.Transform3D.at(v(0.0, -0.070, 0.0)))
+    (g.add(b), g.add(h))
+}
+
+priv fn kitchen(mut s: Shop) {
+    let back = -5.6
+    let w = 3.35
+    // floorboards with gaps
+    for i in 0..23u64 {
+        let x = 0.0 - w + (i.to_f32() + 0.5) * 0.2915
+        box(mut s, PLANK, x, -0.02 + 0.004 * hash(i.to_f32()), -2.1, 0.283, 0.04, 7.2)
+    }
+    // nothing shows between the boards but the dark
+    s.m[IRON].push_box(v(-3.6, -0.13, -5.8), v(3.6, -0.07, 1.6), 1.0)
+    s.m[IRON].push_box(v(-3.6, 2.83, -5.8), v(3.6, 2.89, 1.6), 1.0)
+    // back wall around the door and the window
+    let door_l = -3.02
+    let door_r = -2.12
+    let win_l = -1.72
+    let win_r = -0.42
+    let win_b = 1.02
+    let win_t = 2.10
+    let zc = back - 0.09
+    s.m[PLASTER].push_box(v(0.0 - w - 0.2, 0.0, back - 0.18), v(door_l, 2.8, back), 1.0)
+    s.m[PLASTER].push_box(v(door_l, 2.06, back - 0.18), v(door_r, 2.8, back), 1.0)
+    s.m[PLASTER].push_box(v(door_r, 0.0, back - 0.18), v(win_l, 2.8, back), 1.0)
+    s.m[PLASTER].push_box(v(win_l, 0.0, back - 0.18), v(win_r, win_b, back), 1.0)
+    s.m[PLASTER].push_box(v(win_l, win_t, back - 0.18), v(win_r, 2.8, back), 1.0)
+    s.m[PLASTER].push_box(v(win_r, 0.0, back - 0.18), v(w + 0.2, 2.8, back), 1.0)
+    // side walls, the wall behind, and a board ceiling on beams
+    s.m[PLASTER].push_box(v(0.0 - w - 0.2, 0.0, back), v(0.0 - w, 2.8, 1.4), 1.0)
+    s.m[PLASTER].push_box(v(w, 0.0, back), v(w + 0.2, 2.8, 1.4), 1.0)
+    s.m[PLASTER].push_box(v(0.0 - w, 0.0, 1.4), v(w, 2.8, 1.6), 1.0)
+    for i in 0..24u64 { box(mut s, TIMBER, 0.0, 2.79, 1.25 - i.to_f32() * 0.29, w * 2.0, 0.035, 0.284) }
+    for i in 0..5u64 { beam(mut s, TIMBER, v(0.0 - w, 2.68, -5.1 + i.to_f32() * 1.45), v(w, 2.68, -5.1 + i.to_f32() * 1.45), 0.17, 0.17, i.to_f32()) }
+    beam(mut s, TIMBER, v(0.0 - w, 0.06, back + 0.02), v(-3.02, 0.06, back + 0.02), 0.12, 0.05, 3.0)
+    beam(mut s, TIMBER, v(-2.10, 0.06, back + 0.02), v(w, 0.06, back + 0.02), 0.12, 0.05, 4.0)
+    // window: frame, sill, mullions, snow on the outside ledge
+    box(mut s, TIMBER, (win_l + win_r) * 0.5, win_b - 0.02, back + 0.05, 1.56, 0.05, 0.26)
+    box(mut s, TIMBER, (win_l + win_r) * 0.5, win_t + 0.04, back + 0.01, 1.50, 0.10, 0.10)
+    box(mut s, TIMBER, win_l - 0.04, 1.56, back + 0.01, 0.09, 1.12, 0.10)
+    box(mut s, TIMBER, win_r + 0.04, 1.56, back + 0.01, 0.09, 1.12, 0.10)
+    box(mut s, TIMBER, (win_l + win_r) * 0.5, 1.56, zc, 0.042, 1.10, 0.05)
+    box(mut s, TIMBER, (win_l + win_r) * 0.5, 1.60, zc, 1.30, 0.036, 0.045)
+    s.m[SNOW].push_mesh(bloodshot.Mesh3D.icosphere(0.5, 4u32), bloodshot.Transform3D.at(v(-1.35, win_b, back - 0.20)).scaled(0.9, 0.13, 0.24))
+    s.m[SNOW].push_mesh(bloodshot.Mesh3D.icosphere(0.5, 4u32), bloodshot.Transform3D.at(v(-0.78, win_b, back - 0.20)).scaled(0.8, 0.09, 0.22))
+    // curtains in the hero's colour
+    for side in 0..2u64 {
+        let m = bloodshot.Mesh3D {}
+        let cols: u64 = 90
+        let rows: u64 = 30
+        let x0 = if side == 0 { win_l - 0.18 } else { win_r - 0.12 }
+        for r in 0..rows + 1 {
+            let t = r.to_f32() / rows.to_f32()
+            // tied back a little below the middle
+            let tie = world.smooth(0.25, 0.62, t) * (1.0 - 0.5 * world.smooth(0.66, 1.0, t))
+            for c in 0..cols + 1 {
+                let u = c.to_f32() / cols.to_f32()
+                let wide = 0.32 * (1.0 - 0.45 * tie)
+                let anchor = if side == 0 { x0 + u * wide } else { x0 + 0.32 - (1.0 - u) * wide }
+                let f = std.f32.sin(u * 34.0 + std.f32.sin(t * 3.0) * 0.6) * (0.022 + 0.012 * t) * (1.0 - 0.4 * tie)
+                m.vertex(v(anchor, win_t + 0.14 - t * 1.34, back + 0.105 + f), v(0.0, 0.0, 1.0), u, 1.0 - t)
+            }
+        }
+        for r in 0..rows { for c in 0..cols {
+            let a = r * (cols + 1) + c
+            let b = a + cols + 1
+            m.triangle(a, b, a + 1)
+            m.triangle(a + 1, b, b + 1)
+        } }
+        bloodshot.mesh_recompute_normals(mut m)
+        s.m[CURTAIN].push_mesh(m, bloodshot.Transform3D {})
+    }
+    rod(mut s, IRON, v(win_l - 0.26, win_t + 0.16, back + 0.105), v(win_r + 0.26, win_t + 0.16, back + 0.105), 0.012)
+    // the front door
+    box(mut s, TIMBER, door_l - 0.05, 1.03, back + 0.01, 0.10, 2.10, 0.09)
+    box(mut s, TIMBER, door_r + 0.05, 1.03, back + 0.01, 0.10, 2.10, 0.09)
+    box(mut s, TIMBER, -2.57, 2.10, back + 0.01, 1.10, 0.10, 0.09)
+    // the pipe that comes down from the mountain
+    let px = world.PIPE_X
+    pipe(mut s, COPPER, [v(px, -0.1, back + 0.16), v(px, 2.9, back + 0.16)], 0.058, 1.05)
+    for i in 0..3u64 { box(mut s, IRON, px, 0.35 + i.to_f32() * 0.95, back + 0.06, 0.20, 0.035, 0.12) }
+    s.m[BRASS].push_tube(v(px, 1.42, back + 0.20), v(px, 1.42, back + 0.300), bloodshot.TubeOptions { r0: 0.085, r1: 0.085, segments: 48, cap: true })
+    s.m[BRASS].push_mesh(bloodshot.mesh_torus(0.082, 0.010, 48, 12), bloodshot.Transform3D.at(v(px, 1.42, back + 0.300)).pitch(1.5708))
+    s.m[PAPER].push_tube(v(px, 1.42, back + 0.298), v(px, 1.42, back + 0.303), bloodshot.TubeOptions { r0: 0.072, r1: 0.072, segments: 48, cap: true })
+    s.m[IRON].push_strut(v(px + 0.010, 1.425, back + 0.306), v(px - 0.046, 1.385, back + 0.306), 0.0035, 0.0015)
+    // the cold stove, its flue and the kettle
+    let sx = 1.72
+    let sz = -4.98
+    s.m[IRON].push_beveled_box(v(1.10, 0.72, 0.78), 0.045, 4, bloodshot.Transform3D.at(v(sx, 0.52, sz)))
+    s.m[IRON].push_beveled_box(v(1.22, 0.055, 0.88), 0.020, 3, bloodshot.Transform3D.at(v(sx, 0.905, sz)))
+    for i in 0..4u64 {
+        let ox = if i % 2 == 0 { -0.46f32 } else { 0.46f32 }
+        let oz = if i < 2 { -0.30f32 } else { 0.30f32 }
+        s.m[IRON].push_tube(v(sx + ox, 0.0, sz + oz), v(sx + ox * 0.94, 0.18, sz + oz * 0.94), bloodshot.TubeOptions { r0: 0.030, r1: 0.048, segments: 16, cap: true })
+    }
+    s.m[IRON].push_beveled_box(v(0.46, 0.34, 0.030), 0.014, 3, bloodshot.Transform3D.at(v(sx - 0.18, 0.55, sz + 0.400)))
+    for i in 0..5u64 { box(mut s, EMBER, sx - 0.18, 0.47 + i.to_f32() * 0.040, sz + 0.4155, 0.30, 0.014, 0.006) }
+    box(mut s, BRASS, sx + 0.10, 0.55, sz + 0.432, 0.022, 0.12, 0.030)
+    s.m[IRON].push_beveled_box(v(0.36, 0.24, 0.026), 0.012, 3, bloodshot.Transform3D.at(v(sx + 0.34, 0.60, sz + 0.400)))
+    pipe(mut s, IRON, [v(sx + 0.32, 0.92, sz - 0.18), v(sx + 0.32, 2.9, sz - 0.18)], 0.078, 0.95)
+    for i in 0..2u64 { s.m[IRON].push_mesh(bloodshot.Mesh3D.ring(0.09, 0.15, 0.014, 0.004, 48), bloodshot.Transform3D.at(v(sx - 0.28 + i.to_f32() * 0.36, 0.940, sz + 0.12))) }
+    let kettle: Vec<bloodshot.Profile3D> = [
+        bloodshot.profile3d(0.0, 0.0), bloodshot.profile3d(0.105, 0.0), bloodshot.profile3d(0.122, 0.014), bloodshot.profile3d(0.128, 0.050), bloodshot.profile3d(0.116, 0.105)
+        bloodshot.profile3d(0.086, 0.142), bloodshot.profile3d(0.056, 0.158), bloodshot.profile3d(0.056, 0.168), bloodshot.profile3d(0.030, 0.180), bloodshot.profile3d(0.0, 0.184)
+    ]
+    let kx = sx - 0.28
+    let kz = sz + 0.12
+    s.m[COPPER].push_mesh(bloodshot.Mesh3D.lathe_profile(kettle.view_of(), bloodshot.LatheOptions { segments: 64u32 }), bloodshot.Transform3D.at(v(kx, 0.947, kz)))
+    knob(mut s, IRON, v(kx, 1.142, kz), 0.014)
+    s.m[COPPER].push_tube(v(kx + 0.095, 1.005, kz + 0.02), v(kx + 0.205, 1.100, kz + 0.045), bloodshot.TubeOptions { r0: 0.030, r1: 0.013, segments: 24, cap: true })
+    for i in 0..9u64 {
+        let a = i.to_f32() / 9.0 * std.f32.PI
+        let b = (i.to_f32() + 1.0) / 9.0 * std.f32.PI
+        rod(mut s, IRON, v(kx + std.f32.cos(a) * 0.088, 1.085 + std.f32.sin(a) * 0.125, kz), v(kx + std.f32.cos(b) * 0.088, 1.085 + std.f32.sin(b) * 0.125, kz), 0.0065)
+    }
+    // table, chair, supper
+    let tx = -1.12
+    let tz = -3.95
+    for i in 0..4u64 { box(mut s, PLANK, tx, 0.765, tz - 0.31 + i.to_f32() * 0.207, 1.55, 0.045, 0.202) }
+    for i in 0..4u64 {
+        let ox = if i % 2 == 0 { -0.66f32 } else { 0.66f32 }
+        let oz = if i < 2 { -0.32f32 } else { 0.32f32 }
+        beam(mut s, PLANK, v(tx + ox, 0.0, tz + oz), v(tx + ox, 0.74, tz + oz), 0.075, 0.075, i.to_f32())
+    }
+    box(mut s, PLANK, tx, 0.68, tz + 0.32, 1.30, 0.11, 0.028)
+    s.m[BREAD].push_mesh(bloodshot.Mesh3D.icosphere(0.5, 5u32), bloodshot.Transform3D.at(v(tx - 0.42, 0.835, tz - 0.05)).scaled(0.32, 0.17, 0.19))
+    let mug: Vec<bloodshot.Profile3D> = [bloodshot.profile3d(0.0, 0.0), bloodshot.profile3d(0.038, 0.0), bloodshot.profile3d(0.042, 0.004), bloodshot.profile3d(0.044, 0.088), bloodshot.profile3d(0.041, 0.090), bloodshot.profile3d(0.038, 0.086), bloodshot.profile3d(0.036, 0.012), bloodshot.profile3d(0.0, 0.010)]
+    for i in 0..2u64 { s.m[ENAMEL].push_mesh(bloodshot.Mesh3D.lathe_profile(mug.view_of(), bloodshot.LatheOptions { segments: 40u32 }), bloodshot.Transform3D.at(v(tx - 0.12 + i.to_f32() * 0.10, 0.788, tz + 0.18 - i.to_f32() * 0.33))) }
+    s.m[PAPER].push_box_xform(v(0.30, 0.0012, 0.21), bloodshot.Transform3D.at(v(tx + 0.08, 0.790, tz + 0.05)).yaw(0.3), 1.0)
+    // shelf with plates, and one empty coat hook beside a coat
+    box(mut s, TIMBER, 2.55, 1.72, back + 0.13, 0.92, 0.032, 0.24)
+    for i in 0..4u64 {
+        let p: Vec<bloodshot.Profile3D> = [bloodshot.profile3d(0.0, 0.0), bloodshot.profile3d(0.060, 0.0), bloodshot.profile3d(0.105, 0.016), bloodshot.profile3d(0.104, 0.021), bloodshot.profile3d(0.058, 0.006), bloodshot.profile3d(0.0, 0.006)]
+        s.m[ENAMEL].push_mesh(bloodshot.Mesh3D.lathe_profile(p.view_of(), bloodshot.LatheOptions { segments: 48u32 }), bloodshot.Transform3D.at(v(2.24 + i.to_f32() * 0.21, 1.840, back + 0.075)).pitch(1.40))
+    }
+    for i in 0..2u64 { rod(mut s, BRASS, v(0.72 + i.to_f32() * 0.20, 1.62, back), v(0.72 + i.to_f32() * 0.20, 1.655, back + 0.075), 0.0085) }
+    lived_in(mut s, back, w)
+}
+
+/// A straight-backed chair, its seat at `c`, facing along `yaw`.
+priv fn chair(mut s: Shop, c: bloodshot.V3, yaw: f32) {
+    let t = bloodshot.Transform3D.at(c).yaw(yaw)
+    s.m[PLANK].push_beveled_box(v(0.42, 0.035, 0.40), 0.010, 2, t.compose(bloodshot.Transform3D.at(v(0.0, 0.455, 0.0))))
+    for i in 0..4u64 {
+        let x = if i % 2 == 0 { -0.18f32 } else { 0.18f32 }
+        let z = if i < 2 { -0.17f32 } else { 0.17f32 }
+        s.m[PLANK].push_tube(t.point(v(x * 1.08, 0.0, z * 1.10)), t.point(v(x, if i < 2 { 0.98f32 } else { 0.45f32 }, z)), bloodshot.TubeOptions { r0: 0.016, r1: 0.019, segments: 14, cap: true })
+    }
+    for i in 0..3u64 { s.m[PLANK].push_beveled_box(v(0.35, 0.055, 0.016), 0.006, 2, t.compose(bloodshot.Transform3D.at(v(0.0, 0.62 + i.to_f32() * 0.13, -0.172)))) }
+}
+
+/// A turned pot or jar, standing on `c`.
+priv fn pot(mut s: Shop, skin: u64, c: bloodshot.V3, r: f32, h: f32) {
+    let p: Vec<bloodshot.Profile3D> = [
+        bloodshot.profile3d(0.0, 0.0), bloodshot.profile3d(r * 0.72, 0.0), bloodshot.profile3d(r * 0.90, h * 0.12), bloodshot.profile3d(r, h * 0.45), bloodshot.profile3d(r * 0.88, h * 0.80)
+        bloodshot.profile3d(r * 0.70, h * 0.90), bloodshot.profile3d(r * 0.78, h), bloodshot.profile3d(r * 0.66, h * 0.99), bloodshot.profile3d(r * 0.62, h * 0.86), bloodshot.profile3d(0.0, h * 0.84)
+    ]
+    s.m[skin].push_mesh(bloodshot.Mesh3D.lathe_profile(p.view_of(), bloodshot.LatheOptions { segments: 48u32 }), bloodshot.Transform3D.at(c))
+}
+
+/// A pan hung flat against the right wall by its handle.
+priv fn pan(mut s: Shop, skin: u64, x: f32, y: f32, z: f32, r: f32) {
+    let p: Vec<bloodshot.Profile3D> = [bloodshot.profile3d(0.0, 0.0), bloodshot.profile3d(r * 0.86, 0.0), bloodshot.profile3d(r, 0.055), bloodshot.profile3d(r * 0.97, 0.056), bloodshot.profile3d(r * 0.84, 0.006), bloodshot.profile3d(0.0, 0.006)]
+    s.m[skin].push_mesh(bloodshot.Mesh3D.lathe_profile(p.view_of(), bloodshot.LatheOptions { segments: 56u32 }), bloodshot.Transform3D.at(v(x - 0.012, y, z)).rotated_about(v(0.0, 0.0, 1.0), 1.5708))
+    s.m[IRON].push_strut(v(x - 0.030, y + r * 0.9, z), v(x - 0.022, y + r + 0.20, z), 0.013, 0.005)
+}
+
+/// What makes it a kitchen, and a smith's: chairs, pans, jars, tools, a rug, a coat, and something for the fire.
+priv fn lived_in(mut s: Shop, back: f32, w: f32) {
+    chair(mut s, v(-1.52, 0.0, -4.66), 0.12)
+    chair(mut s, v(-0.74, 0.0, -4.70), -0.08)
+    // a candle on the table, where the light has always come from
+    s.m[BRASS].push_tube(v(-1.38, 0.788, -4.10), v(-1.38, 0.798, -4.10), bloodshot.TubeOptions { r0: 0.052, r1: 0.046, segments: 40, cap: true })
+    s.m[ENAMEL].push_tube(v(-1.38, 0.798, -4.10), v(-1.38, 0.955, -4.10), bloodshot.TubeOptions { r0: 0.0145, r1: 0.0130, segments: 24, cap: true })
+    s.m[LAMP].push_mesh(bloodshot.Mesh3D.icosphere(0.011, 3u32), bloodshot.Transform3D.at(v(-1.38, 0.980, -4.10)).scaled(0.62, 1.9, 0.62))
+    // his coat, on the nearer hook; hers is gone from the other
+    let m = bloodshot.Mesh3D {}
+    let cols: u64 = 96
+    let rows: u64 = 40
+    for r in 0..rows + 1 {
+        let t = r.to_f32() / rows.to_f32()
+        let wide = 0.045 + 0.155 * world.smooth(0.0, 0.16, t) + 0.055 * t
+        let deep = 0.030 + 0.035 * world.smooth(0.0, 0.2, t) + 0.015 * t
+        for c in 0..cols + 1 {
+            let a = c.to_f32() / cols.to_f32() * std.f32.TAU
+            let fold = 1.0 + 0.10 * t * std.f32.sin(a * 9.0 + 1.3 * std.f32.sin(t * 4.0)) + 0.04 * std.f32.sin(a * 4.0 + t * 5.0)
+            m.vertex(v(0.725 + std.f32.cos(a) * wide * fold, 1.63 - t * 0.98, back + 0.095 + std.f32.sin(a) * deep * fold), v(0.0, 0.0, 1.0), c.to_f32() / cols.to_f32(), t)
+        }
+    }
+    for r in 0..rows { for c in 0..cols {
+        let a = r * (cols + 1) + c
+        let b = a + cols + 1
+        m.triangle(a, a + 1, b)
+        m.triangle(a + 1, b + 1, b)
+    } }
+    bloodshot.mesh_recompute_normals(mut m)
+    s.m[CURTAIN].push_mesh(m, bloodshot.Transform3D {})
+    for i in 0..2u64 {
+        let q = if i == 0 { -1.0f32 } else { 1.0f32 }
+        s.m[CURTAIN].push_tube(v(0.725 + q * 0.17, 1.46, back + 0.10), v(0.725 + q * 0.215, 0.98, back + 0.125), bloodshot.TubeOptions { r0: 0.052, r1: 0.044, segments: 28, cap: true })
+        knob(mut s, CURTAIN, v(0.725 + q * 0.17, 1.46, back + 0.10), 0.053)
+    }
+    // a horseshoe over the door, points up, to keep the luck in
+    for i in 0..18u64 {
+        let a = std.f32.PI * (0.86 + i.to_f32() / 18.0 * 1.28)
+        let b = std.f32.PI * (0.86 + (i.to_f32() + 1.0) / 18.0 * 1.28)
+        s.m[IRON].push_strut(v(-2.57 + std.f32.cos(a) * 0.062, 2.32 + std.f32.sin(a) * 0.075, back + 0.012), v(-2.57 + std.f32.cos(b) * 0.062, 2.32 + std.f32.sin(b) * 0.075, back + 0.012), 0.013, 0.006)
+    }
+    // the stove wall: a rail of pans, a basket of split chair legs, the last of the furniture
+    let wall = w - 0.004
+    rod(mut s, IRON, v(wall - 0.03, 2.02, -4.72), v(wall - 0.03, 2.02, -3.05), 0.009)
+    pan(mut s, COPPER, wall, 1.62, -4.50, 0.165)
+    pan(mut s, IRON, wall, 1.66, -4.08, 0.140)
+    pan(mut s, COPPER, wall, 1.70, -3.72, 0.115)
+    pan(mut s, COPPER, wall, 1.725, -3.43, 0.092)
+    for i in 0..9u64 {
+        let k = i.to_f32()
+        let y = 0.05 + (if i < 4 { 0.0f32 } else if i < 7 { 0.085f32 } else { 0.170f32 })
+        let z = -4.05 + (if i < 4 { k * 0.098 } else if i < 7 { (k - 4.0) * 0.098 + 0.049 } else { (k - 7.0) * 0.098 + 0.098 })
+        s.m[PLANK].push_tube(v(2.62 + 0.05 * hash(k + 5.0), y, z), v(3.18 + 0.06 * hash(k + 9.0), y + 0.006, z + 0.02 * (hash(k) - 0.5)), bloodshot.TubeOptions { r0: 0.044, r1: 0.040, segments: 14, cap: true })
+    }
+    // a dresser against the same wall
+    let dx = w - 0.27
+    let dz = -1.95
+    box(mut s, TIMBER, dx, 0.44, dz, 0.50, 0.86, 1.50)
+    box(mut s, PLANK, dx - 0.02, 0.885, dz, 0.56, 0.035, 1.58)
+    for i in 0..3u64 {
+        let z = dz - 0.49 + i.to_f32() * 0.49
+        box(mut s, PLANK, dx - 0.256, 0.33, z, 0.018, 0.56, 0.44)
+        box(mut s, PLANK, dx - 0.256, 0.73, z, 0.018, 0.17, 0.44)
+        knob(mut s, BRASS, v(dx - 0.275, 0.73, z), 0.016)
+        knob(mut s, BRASS, v(dx - 0.275, 0.44, z + 0.16), 0.014)
+    }
+    for i in 0..2u64 { box(mut s, TIMBER, w - 0.13, 1.42, dz - 0.74 + i.to_f32() * 1.48, 0.24, 1.05, 0.035) }
+    for i in 0..3u64 { box(mut s, PLANK, w - 0.13, 1.22 + i.to_f32() * 0.355, dz, 0.24, 0.026, 1.45) }
+    for i in 0..5u64 {
+        let z = dz - 0.54 + i.to_f32() * 0.27
+        let p: Vec<bloodshot.Profile3D> = [bloodshot.profile3d(0.0, 0.0), bloodshot.profile3d(0.060, 0.0), bloodshot.profile3d(0.112, 0.016), bloodshot.profile3d(0.111, 0.021), bloodshot.profile3d(0.058, 0.006), bloodshot.profile3d(0.0, 0.006)]
+        if i != 3 { s.m[ENAMEL].push_mesh(bloodshot.Mesh3D.lathe_profile(p.view_of(), bloodshot.LatheOptions { segments: 48u32 }), bloodshot.Transform3D.at(v(w - 0.055, 1.700, z)).rotated_about(v(0.0, 0.0, 1.0), 1.38)) }
+        pot(mut s, if i % 2 == 0 { ENAMEL } else { COPPER }, v(w - 0.13, 1.235, z + 0.03 * hash(i.to_f32())), 0.055 + 0.014 * hash(i.to_f32() + 3.0), 0.13 + 0.05 * hash(i.to_f32() + 7.0))
+    }
+    pot(mut s, BREAD, v(dx - 0.02, 0.902, dz + 0.50), 0.115, 0.24)
+    pot(mut s, ENAMEL, v(dx + 0.02, 0.902, dz - 0.52), 0.095, 0.17)
+    // onions, hung from the beam to dry
+    for i in 0..11u64 {
+        let k = i.to_f32()
+        s.m[BREAD].push_mesh(bloodshot.Mesh3D.icosphere(0.5, 4u32), bloodshot.Transform3D.at(v(2.35 + 0.045 * std.f32.sin(k * 2.4), 2.50 - k * 0.052, -3.70 + 0.045 * std.f32.cos(k * 2.4))).scaled(0.082, 0.075, 0.082))
+    }
+    rod(mut s, PLANK, v(2.35, 2.62, -3.70), v(2.35, 1.96, -3.70), 0.006)
+    // the wall across from it is his: a bench, hammers, tongs, and shoes for a horse nobody has
+    let left = 0.0 - w
+    box(mut s, PLANK, left + 0.30, 0.80, -1.55, 0.56, 0.060, 1.70)
+    for i in 0..4u64 { beam(mut s, TIMBER, v(left + (if i % 2 == 0 { 0.09f32 } else { 0.51f32 }), 0.0, if i < 2 { -2.30f32 } else { -0.80f32 }), v(left + (if i % 2 == 0 { 0.09f32 } else { 0.51f32 }), 0.78, if i < 2 { -2.30f32 } else { -0.80f32 }), 0.080, 0.080, i.to_f32() + 60.0) }
+    box(mut s, IRON, left + 0.30, 0.905, -1.05, 0.16, 0.15, 0.34)
+    s.m[IRON].push_tube(v(left + 0.30, 0.945, -1.22), v(left + 0.30, 0.950, -1.42), bloodshot.TubeOptions { r0: 0.055, r1: 0.010, segments: 24, cap: true })
+    box(mut s, IRON, left + 0.30, 0.845, -1.05, 0.22, 0.030, 0.26)
+    box(mut s, TIMBER, left + 0.015, 1.60, -1.55, 0.026, 0.09, 1.70)
+    for i in 0..4u64 {
+        let z = -2.18 + i.to_f32() * 0.25
+        s.m[PLANK].push_tube(v(left + 0.055, 1.62, z), v(left + 0.055, 1.62 - 0.30 - 0.05 * i.to_f32() * 0.5, z), bloodshot.TubeOptions { r0: 0.013, r1: 0.016, segments: 14, cap: true })
+        box(mut s, IRON, left + 0.060, 1.635, z, 0.050, 0.050, 0.105 + 0.022 * i.to_f32())
+    }
+    for i in 0..3u64 {
+        let zc = -1.08 + i.to_f32() * 0.17
+        for k in 0..14u64 {
+            let a = std.f32.PI * (0.88 + k.to_f32() / 14.0 * 1.24)
+            let b = std.f32.PI * (0.88 + (k.to_f32() + 1.0) / 14.0 * 1.24)
+            s.m[IRON].push_strut(v(left + 0.036, 1.545 + std.f32.sin(a) * 0.072, zc + std.f32.cos(a) * 0.058), v(left + 0.036, 1.545 + std.f32.sin(b) * 0.072, zc + std.f32.cos(b) * 0.058), 0.006, 0.012)
+        }
+    }
+    // and a lamp to work by, on its feet, its handle fallen to one side
+    let lamp = v(world.BENCH.x, world.BENCH.y + 0.03, world.BENCH.z)
+    let _ = lamp_body(mut s, lamp)
+    for i in 0..10u64 {
+        let a = i.to_f32() / 10.0 * std.f32.PI
+        let b = (i.to_f32() + 1.0) / 10.0 * std.f32.PI
+        rod(mut s, IRON, lamp.add(v(std.f32.sin(a) * 0.060, 0.150 + std.f32.sin(a) * 0.045, std.f32.cos(a) * 0.070)), lamp.add(v(std.f32.sin(b) * 0.060, 0.150 + std.f32.sin(b) * 0.045, std.f32.cos(b) * 0.070)), 0.0035)
+    }
+    // a rug, and a broom that has been leaning in that corner for years
+    s.m[CURTAIN].push_beveled_box(v(2.20, 0.012, 1.35), 0.005, 2, bloodshot.Transform3D.at(v(0.75, 0.008, -1.05)).yaw(0.10))
+    s.m[PAPER].push_beveled_box(v(1.98, 0.004, 1.13), 0.001, 1, bloodshot.Transform3D.at(v(0.75, 0.0145, -1.05)).yaw(0.10))
+    s.m[CURTAIN].push_beveled_box(v(1.80, 0.004, 0.95), 0.001, 1, bloodshot.Transform3D.at(v(0.75, 0.0165, -1.05)).yaw(0.10))
+    rod(mut s, PLANK, v(-2.95, 0.30, 0.95), v(-3.24, 1.62, 1.27), 0.013)
+    s.m[BREAD].push_tube(v(-2.92, 0.02, 0.92), v(-2.96, 0.34, 0.965), bloodshot.TubeOptions { r0: 0.13, r1: 0.030, segments: 30, cap: true })
+    // two shuttered cupboards on the wall behind
+    for i in 0..2u64 {
+        let x = -1.05 + i.to_f32() * 1.25
+        box(mut s, TIMBER, x, 1.72, 1.27, 1.06, 0.78, 0.26)
+        for k in 0..2u64 {
+            let q = if k == 0 { -1.0f32 } else { 1.0f32 }
+            box(mut s, PLANK, x + q * 0.258, 1.72, 1.132, 0.49, 0.70, 0.020)
+            knob(mut s, BRASS, v(x + q * 0.055, 1.60, 1.112), 0.013)
+        }
+    }
+    box(mut s, PLANK, -0.42, 0.86, 1.10, 2.40, 0.045, 0.60)
+    for i in 0..4u64 { box(mut s, TIMBER, -1.32 + i.to_f32() * 0.60, 0.42, 1.12, 0.57, 0.83, 0.52) }
+    s.m[ENAMEL].push_tube(v(0.05, 0.884, 1.08), v(0.05, 0.990, 1.08), bloodshot.TubeOptions { r0: 0.17, r1: 0.23, segments: 56, cap: true })
+    pot(mut s, COPPER, v(-1.25, 0.884, 1.12), 0.12, 0.26)
+    pot(mut s, ENAMEL, v(-0.88, 0.884, 1.16), 0.085, 0.16)
+}
+
+/// The front door, hung from its hinge at the origin.
+pub fn front_door(mut s: Shop) {
+    for i in 0..5u64 { box(mut s, TIMBER, 0.09 + i.to_f32() * 0.18, 1.02, 0.0, 0.174, 2.03, 0.055) }
+    for i in 0..2u64 {
+        box(mut s, IRON, 0.42, 0.42 + i.to_f32() * 1.20, 0.040, 0.80, 0.055, 0.014)
+        for k in 0..4u64 { knob(mut s, IRON, v(0.10 + k.to_f32() * 0.21, 0.42 + i.to_f32() * 1.20, 0.048), 0.012) }
+    }
+    s.m[IRON].push_mesh(bloodshot.mesh_torus(0.050, 0.0085, 40, 12), bloodshot.Transform3D.at(v(0.78, 0.98, 0.050)).pitch(1.5708))
+}
+
+priv fn mouth(mut s: Shop) {
+    // timber set around the way in
+    let cx = world.CAVE_X
+    for i in 0..2u64 {
+        let z = -8.9 - i.to_f32() * 1.7
+        beam(mut s, TIMBER, v(cx - 1.18, -0.2, z), v(cx - 1.02, 2.30, z), 0.21, 0.19, i.to_f32())
+        beam(mut s, TIMBER, v(cx + 1.18, -0.2, z), v(cx + 1.02, 2.30, z), 0.20, 0.20, i.to_f32() + 4.0)
+        beam(mut s, TIMBER, v(cx - 1.45, 2.38, z), v(cx + 1.45, 2.40, z), 0.23, 0.21, i.to_f32() + 8.0)
+    }
+    chalk(mut s, v(cx + 1.08, 1.45, -8.79), 1.1, false)
+    // the grate, and planks that carry the path over the channel
+    let gr = world.GRATE
+    let t = bloodshot.Transform3D.at(v(gr.x, 0.03, gr.z)).yaw(0.60)
+    for i in 0..13u64 { s.m[IRON].push_tube(t.point(v(-0.72 + i.to_f32() * 0.12, 0.0, -0.62)), t.point(v(-0.72 + i.to_f32() * 0.12, 0.0, 0.62)), bloodshot.TubeOptions { r0: 0.016, r1: 0.016, segments: 12, cap: true }) }
+    for i in 0..3u64 { s.m[IRON].push_box_xform(v(1.60, 0.040, 0.055), t.compose(bloodshot.Transform3D.at(v(0.0, -0.005, -0.62 + i.to_f32() * 0.62))), 1.0) }
+    // the cable lift
+    let l = world.LIFT
+    for i in 0..2u64 {
+        let x = l.x - 0.86 + i.to_f32() * 1.72
+        beam(mut s, TIMBER, v(x, -0.4, l.z - 0.75), v(x, 4.7, l.z - 0.75), 0.22, 0.22, i.to_f32() + 20.0)
+        beam(mut s, TIMBER, v(x, 2.9, l.z - 0.75), v(l.x + (if i == 0 { -0.2f32 } else { 0.2f32 }), 4.5, l.z - 0.75), 0.13, 0.13, i.to_f32() + 24.0)
+    }
+    beam(mut s, TIMBER, v(l.x - 1.3, 4.62, l.z - 0.72), v(l.x + 1.3, 4.62, l.z - 0.72), 0.24, 0.24, 30.0)
+    let hub = v(l.x, 4.18, l.z - 0.42)
+    s.m[IRON].push_mesh(bloodshot.mesh_torus(0.42, 0.040, 72, 16), bloodshot.Transform3D.at(hub).pitch(1.5708))
+    for i in 0..6u64 {
+        let a = i.to_f32() * std.f32.TAU / 6.0
+        rod(mut s, IRON, hub, hub.add(v(std.f32.cos(a) * 0.40, std.f32.sin(a) * 0.40, 0.0)), 0.016)
+    }
+    rod(mut s, IRON, hub.add(v(0.0, 0.0, -0.35)), hub.add(v(0.0, 0.0, 0.08)), 0.042)
+    s.m[IRON].push_cable(hub.add(v(0.42, 0.0, 0.0)), v(l.x + 7.5, 13.5, l.z - 6.0), bloodshot.CableOptions { sag: 0.5, radius: 0.014, steps: 30, segments: 10 })
+    s.m[IRON].push_cable(hub.add(v(-0.42, 0.0, 0.0)), v(l.x - 0.42, 2.42, l.z), bloodshot.CableOptions { sag: 0.0, radius: 0.014, steps: 4, segments: 10 })
+    s.m[IRON].push_cable(hub.add(v(0.20, 0.38, 0.0)), v(l.x + 7.7, 14.0, l.z - 6.0), bloodshot.CableOptions { sag: 0.5, radius: 0.014, steps: 30, segments: 10 })
+    // cage: floor, roof, bars, an open front
+    box(mut s, TIMBER, l.x, 0.17, l.z, 1.30, 0.07, 1.10)
+    box(mut s, IRON, l.x, 2.30, l.z, 1.34, 0.045, 1.14)
+    for i in 0..4u64 {
+        let ox = if i % 2 == 0 { -0.63f32 } else { 0.63f32 }
+        let oz = if i < 2 { -0.53f32 } else { 0.53f32 }
+        rod(mut s, IRON, v(l.x + ox, 0.14, l.z + oz), v(l.x + ox, 2.30, l.z + oz), 0.024)
+    }
+    for i in 0..9u64 { rod(mut s, IRON, v(l.x - 0.56 + i.to_f32() * 0.14, 0.2, l.z - 0.53), v(l.x - 0.56 + i.to_f32() * 0.14, 2.28, l.z - 0.53), 0.009) }
+    for i in 0..7u64 {
+        rod(mut s, IRON, v(l.x - 0.63, 0.2, l.z - 0.46 + i.to_f32() * 0.153), v(l.x - 0.63, 2.28, l.z - 0.46 + i.to_f32() * 0.153), 0.009)
+        rod(mut s, IRON, v(l.x + 0.63, 0.2, l.z - 0.46 + i.to_f32() * 0.153), v(l.x + 0.63, 2.28, l.z - 0.46 + i.to_f32() * 0.153), 0.009)
+    }
+    rod(mut s, IRON, v(l.x - 0.63, 1.05, l.z + 0.53), v(l.x - 0.63, 1.05, l.z - 0.53), 0.016)
+    rod(mut s, IRON, v(l.x + 0.63, 1.05, l.z + 0.53), v(l.x + 0.63, 1.05, l.z - 0.53), 0.016)
+    // the fare box
+    let fx = l.x - 1.02
+    let fz = l.z + 0.95
+    rod(mut s, IRON, v(fx, -0.2, fz), v(fx, 1.02, fz), 0.032)
+    s.m[BRASS].push_beveled_box(v(0.27, 0.36, 0.20), 0.020, 4, bloodshot.Transform3D.at(v(fx, 1.18, fz)))
+    box(mut s, IRON, fx, 1.27, fz + 0.102, 0.085, 0.012, 0.006)
+    s.m[BRASS].push_mesh(bloodshot.mesh_torus(0.052, 0.006, 40, 10), bloodshot.Transform3D.at(v(fx, 1.14, fz + 0.102)).pitch(1.5708))
+    rod(mut s, IRON, v(fx + 0.14, 1.18, fz), v(fx + 0.24, 1.30, fz), 0.011)
+    knob(mut s, IRON, v(fx + 0.245, 1.306, fz), 0.024)
+}
+
+priv fn tunnel(mut s: Shop) {
+    for i in 0..6u64 {
+        let z = 0.2 - i.to_f32() * 2.35
+        let x = world.tunnel_x(z)
+        let k = i.to_f32()
+        beam(mut s, TIMBER, v(x - 1.24, 0.0, z), v(x - 1.08, 2.14, z), 0.17, 0.17, k + 0.3)
+        beam(mut s, TIMBER, v(x + 1.24, 0.0, z), v(x + 1.08, 2.14, z), 0.17, 0.17, k + 9.3)
+        beam(mut s, TIMBER, v(x - 1.36, 2.22, z), v(x + 1.36, 2.24, z), 0.19, 0.18, k + 18.3)
+        // sleepers and rails
+        for j in 0..4u64 {
+            let sz = z - 0.2 - j.to_f32() * 0.58
+            if sz < -13.2 { continue }
+            box(mut s, TIMBER, world.tunnel_x(sz) - 0.12, 0.030, sz, 1.02, 0.07, 0.15)
+        }
+        for j in 0..5u64 {
+            let za = z - j.to_f32() * 0.47
+            let zb = za - 0.475
+            for r in 0..2u64 {
+                let o = if r == 0 { -0.46f32 } else { 0.22f32 }
+                // the rails end where the tunnel does; the pipe goes on into the rock
+                if zb < -13.3 { continue }
+                s.m[IRON].push_strut(v(world.tunnel_x(za) + o, 0.105, za), v(world.tunnel_x(zb) + o, 0.105, zb), 0.020, 0.032)
+            }
+            // the pipe Nell taps on, hung along the left wall
+            let a = v(world.tunnel_x(za) - 1.03, 1.52, za)
+            let b = v(world.tunnel_x(zb) - 1.03, 1.52, zb)
+            s.m[COPPER].push_tube(a, b, bloodshot.TubeOptions { r0: 0.066, r1: 0.066, segments: 28, cap: false })
+            if j == 2 { let u = b.sub(a).unit().mul(0.022); rod(mut s, COPPER, a.sub(u), a.add(u), 0.096) }
+        }
+        s.m[IRON].push_mesh(bloodshot.mesh_torus(0.075, 0.010, 32, 10), bloodshot.Transform3D.at(v(x - 1.03, 1.52, z - 0.02)).pitch(1.5708))
+    }
+    beam(mut s, TIMBER, v(world.tunnel_x(-13.1) - 0.72, 0.10, -13.12), v(world.tunnel_x(-13.1) + 0.48, 0.10, -13.10), 0.16, 0.17, 51.0)
+    // and comes out of it again behind him
+    s.m[COPPER].push_tube(v(-1.03, 1.52, 2.8), v(-1.03, 1.52, 0.2), bloodshot.TubeOptions { r0: 0.066, r1: 0.066, segments: 28, cap: false })
+    rod(mut s, COPPER, v(-1.03, 1.52, 1.52), v(-1.03, 1.52, 1.48), 0.096)
+    let _ = lantern(mut s, v(world.tunnel_x(-6.85) + 0.35, 2.13, -6.85))
+    // her marks, on every second set
+    chalk_on(mut s, v(world.tunnel_x(-4.5) + 1.110, 1.50, -4.405), 1.0)
+    chalk_on(mut s, v(world.tunnel_x(-9.2) + 1.110, 1.50, -9.105), 1.0)
+    chalk(mut s, v(0.20, 1.50, -14.405), 1.0, true)
+    // a crate for a desk; her plan of the drains lies on it, and the game draws that, because it can be taken
+    let c = v(world.tunnel_x(-5.75) + 0.74, 0.0, -5.75)
+    for i in 0..4u64 { box(mut s, PLANK, c.x, 0.09 + i.to_f32() * 0.155, c.z + 0.26, 0.62, 0.146, 0.022) }
+    for i in 0..4u64 { box(mut s, PLANK, c.x - 0.30, 0.09 + i.to_f32() * 0.155, c.z, 0.022, 0.146, 0.50) }
+    for i in 0..4u64 { box(mut s, PLANK, c.x - 0.24 + i.to_f32() * 0.16, 0.645, c.z, 0.152, 0.024, 0.56) }
+}
+
+/// Everything at the gate that does not move.
+priv fn gate(mut s: Shop) {
+    let gx = world.GATE_X
+    let gz = world.GATE_Z
+    for i in 0..2u64 {
+        let x = gx + (if i == 0 { -1.32f32 } else { 1.32f32 })
+        s.m[IRON].push_beveled_box(v(0.24, 5.0, 0.34), 0.015, 2, bloodshot.Transform3D.at(v(x, 1.35, gz + 0.02)))
+        for k in 0..9u64 { knob(mut s, IRON, v(x, -0.7 + k.to_f32() * 0.46, gz + 0.195), 0.026) }
+    }
+    s.m[IRON].push_beveled_box(v(3.1, 0.30, 0.42), 0.015, 2, bloodshot.Transform3D.at(v(gx, 3.86, gz + 0.02)))
+    // screw rod down to the gate, and the shaft that turns it
+    rod(mut s, STEEL, v(gx, 1.7, gz), v(gx, 4.6, gz), 0.045)
+    for i in 0..44u64 { s.m[STEEL].push_mesh(bloodshot.mesh_torus(0.046, 0.009, 24, 8), bloodshot.Transform3D.at(v(gx, 1.85 + i.to_f32() * 0.045, gz)).pitch(0.09)) }
+    rod(mut s, IRON, v(gx, 3.55, gz + 0.30), v(world.WHEEL.x, 3.55, gz + 0.30), 0.042)
+    rod(mut s, IRON, v(world.WHEEL.x, 3.62, gz + 0.30), v(world.WHEEL.x, 1.28, gz + 0.62), 0.036)
+    s.m[IRON].push_beveled_box(v(0.36, 0.36, 0.36), 0.03, 3, bloodshot.Transform3D.at(v(gx, 3.55, gz + 0.22)))
+    s.m[IRON].push_beveled_box(v(0.30, 0.30, 0.30), 0.03, 3, bloodshot.Transform3D.at(v(world.WHEEL.x, 3.55, gz + 0.30)))
+    // the wheel's pedestal
+    let w = world.WHEEL
+    s.m[IRON].push_tube(v(w.x, 0.0, w.z - 0.42), v(w.x, 1.05, w.z - 0.42), bloodshot.TubeOptions { r0: 0.20, r1: 0.12, segments: 32, cap: true })
+    s.m[IRON].push_beveled_box(v(0.40, 0.42, 0.34), 0.03, 3, bloodshot.Transform3D.at(v(w.x, w.y, w.z - 0.40)))
+    rod(mut s, STEEL, v(w.x, w.y, w.z - 0.3), v(w.x, w.y, w.z + 0.03), 0.038)
+    // the latch: a hinged tongue that drops between the spokes
+    s.m[IRON].push_beveled_box(v(0.09, 0.09, 0.24), 0.01, 2, bloodshot.Transform3D.at(v(w.x + 0.24, w.y + 0.17, w.z - 0.18)))
+    s.m[STEEL].push_beveled_box(v(0.055, 0.24, 0.030), 0.008, 2, bloodshot.Transform3D.at(v(w.x + 0.24, w.y + 0.12, w.z + 0.005)))
+    // railing along the drop
+    for i in 0..5u64 { rod(mut s, IRON, v(gx + 1.38, 0.0, -5.6 + i.to_f32() * 1.5), v(gx + 1.38, 0.98, -5.6 + i.to_f32() * 1.5), 0.020) }
+    rod(mut s, IRON, v(gx + 1.38, 0.98, -5.7), v(gx + 1.38, 0.98, 0.6), 0.020)
+    rod(mut s, IRON, v(gx + 1.38, 0.52, -5.7), v(gx + 1.38, 0.52, 0.6), 0.014)
+    // the pipe goes on through
+    pipe(mut s, COPPER, [v(4.25, 1.9, 2.9), v(4.25, 1.9, -7.3), v(4.25, 4.0, -7.6)], 0.075, 1.8)
+    let _ = lantern(mut s, v(3.15, 2.75, -5.3))
+    rod(mut s, IRON, v(3.15, 2.75, -5.3), v(4.2, 2.95, -5.3), 0.016)
+    chalk(mut s, v(w.x + 0.02, 0.62, w.z - 0.24), 0.9, false)
+}
+
+pub struct Gear { pub plate: bloodshot.MeshId, pub wheel: bloodshot.MeshId, pub rime: bloodshot.MeshId }
+
+/// The parts that move: the gate itself, its wheel, and the ice that holds the latch.
+pub fn gear(mut g: bloodshot.Geometry3D, fine: f32) -> Gear needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let p = bloodshot.Mesh3D {}
+    p.push_beveled_box(v(2.44, 3.0, 0.07), 0.01, 2, bloodshot.Transform3D {})
+    for i in 0..5u64 { p.push_beveled_box(v(2.44, 0.10, 0.17), 0.012, 2, bloodshot.Transform3D.at(v(0.0, -1.42 + i.to_f32() * 0.71, 0.03))) }
+    for i in 0..4u64 { p.push_beveled_box(v(0.10, 3.0, 0.15), 0.012, 2, bloodshot.Transform3D.at(v(-1.14 + i.to_f32() * 0.76, 0.0, 0.03))) }
+    for i in 0..5u64 { for j in 0..11u64 { p.push_mesh(bloodshot.Mesh3D.icosphere(0.020, 2u32), bloodshot.Transform3D.at(v(-1.12 + j.to_f32() * 0.224, -1.42 + i.to_f32() * 0.71, 0.115))) } }
+    let w = bloodshot.Mesh3D {}
+    w.push_mesh(bloodshot.mesh_torus(0.46, 0.030, 96, 20), bloodshot.Transform3D {}.pitch(1.5708))
+    for i in 0..5u64 {
+        let a = i.to_f32() * std.f32.TAU / 5.0 + 0.3
+        w.push_tube(v(std.f32.cos(a) * 0.05, std.f32.sin(a) * 0.05, 0.0), v(std.f32.cos(a) * 0.45, std.f32.sin(a) * 0.45, 0.0), bloodshot.TubeOptions { r0: 0.024, r1: 0.018, segments: 16, cap: true })
+    }
+    w.push_tube(v(0.0, 0.0, -0.05), v(0.0, 0.0, 0.055), bloodshot.TubeOptions { r0: 0.075, r1: 0.065, segments: 32, cap: true })
+    // what is left of the handle
+    w.push_tube(v(-0.36, 0.29, 0.0), v(-0.362, 0.292, 0.062), bloodshot.TubeOptions { r0: 0.020, r1: 0.017, segments: 14, cap: true })
+    let r = sculpt<Rime>(Rime { seed: 6u32 }, v(-0.30, -0.42, -0.26), v(0.34, 0.36, 0.24), 0.006 / fine)?
+    Gear { plate: g.add(p), wheel: g.add(w), rime: g.add(r) }
+}
+
+/// Ice grown over the latch.
+@derive(Copy)
+pub struct Rime { pub seed: u32 }
+
+impl bloodshot.SdfField for Rime {
+    fn dist(f: Rime, p: bloodshot.V3) -> f32 {
+        let n = bloodshot.Noise { seed: f.seed }
+        let d = egg(p, v(0.0, 0.03, -0.04), v(0.135, 0.165, 0.125))
+        d = smin(d, egg(p, v(0.09, 0.10, -0.02), v(0.11, 0.10, 0.10)), 0.06)
+        for i in 0..7u64 {
+            let k = i.to_f32()
+            let x = -0.11 + k * 0.040
+            d = smin(d, limb(p, v(x, 0.0, 0.02 - 0.05 * hash(k)), v(x + 0.004, -0.14 - 0.22 * hash(k + 4.0), 0.02 - 0.05 * hash(k)), 0.026, 0.003), 0.035)
+        }
+        (d - (0.4 - n.worley3(p.x * 11.0, p.y * 11.0, p.z * 11.0).f1.value) * 0.020 - n.fbm3(p.x * 20.0, p.y * 12.0, p.z * 20.0, 3u32) * 0.006) * 0.75
+    }
+}
+
+priv fn furnace(mut s: Shop) {
+    let f = world.FURNACE_AT
+    let front = f.z + 0.95
+    let mouth_y = 1.12
+    let mouth_r = 0.66
+    // brickwork, laid one by one so that every edge catches light
+    let wide = 3.5
+    let course = 0.092
+    for r in 0..35u64 {
+        let y = 0.05 + r.to_f32() * course
+        // the shoulders step in toward the flue
+        let half = wide * 0.5 - world.smooth(2.35, 3.25, y) * 0.55
+        let shift = if r % 2 == 0 { 0.0f32 } else { 0.133f32 }
+        for c in 0..16u64 {
+            let x = -2.13 + shift + c.to_f32() * 0.266
+            if std.f32.abs(x) > half - 0.06 { continue }
+            let my = std.f32.max(y - mouth_y, 0.0)
+            if std.f32.sqrt(x * x + my * my) < mouth_r + 0.17 && y > 0.30 { continue }
+            let k = r.to_f32() * 31.0 + c.to_f32()
+            let out = 0.012 * hash(k) + (if hash(k + 0.5) > 0.96 { -0.06f32 } else { 0.0f32 })
+            s.m[BRICK].push_beveled_box(v(0.254, 0.082, 0.14), 0.007, 1, bloodshot.Transform3D.at(v(f.x + x, y, front - 0.07 + out)).yaw((hash(k + 2.0) - 0.5) * 0.02))
+        }
+    }
+    s.m[ROCK].push_box(v(f.x - 1.62, 0.0, f.z - 0.9), v(f.x + 1.62, 2.4, front - 0.12), 1.0)
+    s.m[ROCK].push_box(v(f.x - 1.15, 2.4, f.z - 0.9), v(f.x + 1.15, 3.2, front - 0.12), 1.0)
+    // voussoirs around the fire mouth
+    for i in 0..17u64 {
+        let a = std.f32.PI * (i.to_f32() + 0.5) / 17.0
+        let c = v(f.x + std.f32.cos(a) * (mouth_r + 0.085), mouth_y + std.f32.sin(a) * (mouth_r + 0.085), front - 0.05)
+        s.m[BRICK].push_beveled_box(v(0.118, 0.185, 0.20), 0.008, 2, bloodshot.Transform3D.align_y(c, v(std.f32.cos(a), std.f32.sin(a), 0.0)))
+    }
+    for i in 0..9u64 { for q2 in 0..2u64 {
+        let x = if q2 == 0 { -1.0f32 } else { 1.0f32 }
+        s.m[BRICK].push_beveled_box(v(0.17, 0.082, 0.20), 0.008, 2, bloodshot.Transform3D.at(v(f.x + x * (mouth_r + 0.085), 0.35 + i.to_f32() * course, front - 0.05)))
+    } }
+    // the black inside, with a bed of dead coals behind a grate
+    s.m[IRON].push_box(v(f.x - 0.75, 0.28, front - 0.75), v(f.x + 0.75, 1.9, front - 0.70), 1.0)
+    for i in 0..70u64 {
+        let k = i.to_f32()
+        s.m[IRON].push_mesh(bloodshot.Mesh3D.icosphere(0.050 + 0.045 * hash(k), 1u32), bloodshot.Transform3D.at(v(f.x - 0.58 + 1.16 * hash(k * 1.3), 0.40 + 0.12 * hash(k * 2.1), front - 0.16 - 0.45 * hash(k * 3.7))).yaw(k))
+    }
+    for i in 0..9u64 {
+        let x = -0.56 + i.to_f32() * 0.14
+        let top = mouth_y + std.f32.sqrt(std.f32.max(mouth_r * mouth_r - x * x, 0.0))
+        rod(mut s, IRON, v(f.x + x, 0.30, front - 0.10), v(f.x + x, top, front - 0.10), 0.017)
+    }
+    rod(mut s, IRON, v(f.x - 0.66, 0.78, front - 0.09), v(f.x + 0.66, 0.78, front - 0.09), 0.019)
+    // iron bands and a maker's plate
+    for i in 0..3u64 {
+        let y = 0.18 + i.to_f32() * 1.02
+        if i == 1 { continue }
+        s.m[IRON].push_beveled_box(v(wide - 0.02, 0.10, 0.03), 0.006, 2, bloodshot.Transform3D.at(v(f.x, y, front + 0.022)))
+        for k in 0..12u64 { knob(mut s, IRON, v(f.x - 1.62 + k.to_f32() * 0.295, y, front + 0.04), 0.020) }
+    }
+    s.m[BRASS].push_beveled_box(v(0.62, 0.24, 0.025), 0.01, 3, bloodshot.Transform3D.at(v(f.x, 2.12, front + 0.02)))
+    for i in 0..2u64 {
+        let gx = f.x + (if i == 0 { -1.22f32 } else { 1.22f32 })
+        s.m[BRASS].push_tube(v(gx, 1.72, front), v(gx, 1.72, front + 0.085), bloodshot.TubeOptions { r0: 0.145, r1: 0.145, segments: 56, cap: true })
+        s.m[PAPER].push_tube(v(gx, 1.72, front + 0.080), v(gx, 1.72, front + 0.089), bloodshot.TubeOptions { r0: 0.122, r1: 0.122, segments: 56, cap: true })
+        s.m[IRON].push_strut(v(gx + 0.01, 1.73, front + 0.092), v(gx - 0.075, 1.655, front + 0.092), 0.005, 0.002)
+    }
+    // the great pipes
+    for i in 0..5u64 {
+        let k = i.to_f32()
+        let x = f.x - 0.92 + k * 0.46
+        let side = if k < 2.0 { -1.0f32 } else { 1.0f32 }
+        let top = 4.15 + 0.35 * hash(k + 3.0)
+        pipe(mut s, if i % 2 == 0 { COPPER } else { IRON }, [v(x, 3.1, f.z + 0.2 - 0.2 * hash(k)), v(x, top, f.z + 0.2 - 0.2 * hash(k)), v(x + side * (2.6 + k * 0.3), top + 0.2, f.z - 0.2), v(x + side * (2.6 + k * 0.3), 6.4, f.z - 0.4)], 0.125, 1.3)
+    }
+    // the cracked return behind, still a little warm
+    let c = world.CRACK
+    pipe(mut s, COPPER, [v(1.15, 1.32, c.z - 0.06), v(2.72, 1.32, c.z)], 0.135, 1.6)
+    pipe(mut s, COPPER, [v(3.40, 1.32, c.z), v(4.75, 1.32, c.z), v(4.75, 4.6, c.z - 0.3)], 0.135, 1.5)
+    s.m[COPPER].push_tube(v(2.70, 1.32, c.z), v(3.42, 1.32, c.z), bloodshot.TubeOptions { r0: 0.128, r1: 0.128, segments: 40, cap: true })
+    // the split itself: a jagged seam with light inside
+    let zig: [f32; 9] = [0.0, 0.024, -0.012, 0.030, 0.006, 0.034, -0.008, 0.018, 0.0]
+    for i in 0..8u64 {
+        let a = v(2.80 + i.to_f32() * 0.066, 1.345 + zig[i], c.z + 0.1285)
+        let b = v(2.80 + (i.to_f32() + 1.0) * 0.066, 1.345 + zig[i + 1], c.z + 0.1285)
+        s.m[EMBER].push_strut(a, b, 0.0045 + 0.007 * hash(i.to_f32()), 0.004)
+    }
+    // the sealed way down, riveted shut and crusted
+    let h = HATCH
+    s.m[IRON].push_tube(h.add(v(-0.35, 0.0, 0.0)), h, bloodshot.TubeOptions { r0: 1.02, r1: 1.02, segments: 72, cap: true })
+    s.m[IRON].push_tube(h, h.add(v(0.09, 0.0, 0.0)), bloodshot.TubeOptions { r0: 0.86, r1: 0.84, segments: 72, cap: true })
+    for i in 0..14u64 {
+        let a = i.to_f32() * std.f32.TAU / 14.0
+        knob(mut s, IRON, h.add(v(0.03, std.f32.sin(a) * 0.94, std.f32.cos(a) * 0.94)), 0.040)
+    }
+    s.m[IRON].push_beveled_box(v(0.10, 0.16, 2.1), 0.012, 2, bloodshot.Transform3D.at(h.add(v(0.15, 0.0, 0.0))))
+    s.m[STEEL].push_mesh(bloodshot.mesh_torus(0.26, 0.024, 56, 14), bloodshot.Transform3D.at(h.add(v(0.23, 0.0, 0.0))).rotated_about(v(0.0, 0.0, 1.0), 1.5708))
+    // a cart of cold coal
+    let q3 = v(-2.75, 0.0, -3.9)
+    s.m[IRON].push_beveled_box(v(0.86, 0.50, 1.15), 0.03, 3, bloodshot.Transform3D.at(q3.add(v(0.0, 0.56, 0.0))).yaw(0.5))
+    let bed = bloodshot.Transform3D.at(q3).yaw(0.5)
+    for i in 0..44u64 {
+        // heaped, from side to side of the cart, and highest in the middle
+        let k = i.to_f32() + 200.0
+        let a = (i % 5).to_f32() / 4.0 - 0.5
+        let b = ((i / 5) % 7).to_f32() / 6.0 - 0.5
+        let up = if i < 35 { 0.79 + 0.05 * hash(k * 2.1) } else { 0.90 + 0.04 * hash(k * 2.1) }
+        let near: f32 = if i < 35 { 1.0 } else { 0.55 }
+        s.m[IRON].push_mesh(bloodshot.Mesh3D.icosphere(0.085 + 0.035 * hash(k), 1u32), bloodshot.Transform3D.at(bed.point(v((a * 0.70 + 0.06 * (hash(k * 1.3) - 0.5)) * near, up, (b * 0.98 + 0.06 * (hash(k * 3.7) - 0.5)) * near))).yaw(k))
+    }
+    for i in 0..4u64 {
+        let t = bloodshot.Transform3D.at(q3).yaw(0.5)
+        let a = t.point(v(if i % 2 == 0 { -0.46f32 } else { 0.46f32 }, 0.19, if i < 2 { -0.36f32 } else { 0.36f32 }))
+        s.m[IRON].push_mesh(bloodshot.Mesh3D.ring(0.05, 0.19, 0.06, 0.01, 40), bloodshot.Transform3D.at(a).yaw(0.5).rotated_about(v(std.f32.cos(0.5), 0.0, -std.f32.sin(0.5)).cross(v(0.0, 1.0, 0.0)), 1.5708))
+    }
+    chalk(mut s, h.add(v(1.3, 0.35, 0.0)).add(v(0.0, 0.0, -4.35)), 0.01, true)
+}
+
+/// Where the timbers of a passage stand, counted along its middle line from its first corner.
+priv fn timbered(w: world.Way, along: f32) -> bool {
+    w.b != world.CAVERN && std.f32.min(std.f32.min(std.f32.abs(along + 3.1), std.f32.abs(along - 1.36)), std.f32.min(std.f32.abs(along - w.long + 1.36), std.f32.abs(along - w.long - 3.1))) < 0.19
+}
+/// A set of timbers across a passage: `c` on the floor in its middle, `along` for one whose way runs along x.
+priv fn prop_set(mut s: Shop, c: bloodshot.V3, along: bool, seed: f32) {
+    beam(mut s, TIMBER, athwart(c, along, -0.89, -0.02), athwart(c, along, -0.80, 1.86), 0.16, 0.16, seed)
+    beam(mut s, TIMBER, athwart(c, along, 0.89, -0.02), athwart(c, along, 0.80, 1.86), 0.16, 0.16, seed + 2.0)
+    beam(mut s, TIMBER, athwart(c, along, -1.08, 1.935), athwart(c, along, 1.08, 1.945), 0.17, 0.17, seed + 4.0)
+}
+priv fn athwart(c: bloodshot.V3, along: bool, x: f32, y: f32) -> bloodshot.V3 { if along { v(c.x, c.y + y, c.z + x) } else { v(c.x + x, c.y + y, c.z) } }
+/// What stands in the passages: timbers, and a lantern halfway that Nell has left burning.
+priv fn passages(mut s: Shop, room: u64) {
+    for w in world.WAYS {
+        if w.a != room && w.b != room || w.b == world.CAVERN { continue }
+        let o = q(w.at.sub(world.LIES[room]))
+        let seed = 70.0 + w.a.to_f32() * 20.0
+        prop_set(mut s, o.add(v(0.0, 0.0, 3.1)), false, seed)
+        prop_set(mut s, o.add(v(w.side * 1.36, 0.0, 0.0)), true, seed + 6.0)
+        prop_set(mut s, o.add(v(w.side * (w.long - 1.36), 0.0, 0.0)), true, seed + 12.0)
+        prop_set(mut s, o.add(v(w.side * w.long, 0.0, -3.1)), false, seed + 18.0)
+        let hook = o.add(v(w.side * w.long * 0.5, 1.84, -0.74))
+        let _ = lantern(mut s, hook)
+        rod(mut s, IRON, hook.add(v(0.0, 0.0, 0.05)), hook.add(v(0.0, 0.07, -0.55)), 0.013)
+    }
+}
+
+/// Dresses one room. Returns everything that never moves.
+pub fn furnish(mut g: bloodshot.Geometry3D, room: u64, fine: f32) -> Vec<Piece> needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let s = open_shop()
+    match room {
+        world.KITCHEN => kitchen(mut s)
+        world.MOUTH => mouth(mut s)
+        world.TUNNEL => tunnel(mut s)
+        world.GATE => gate(mut s)
+        world.FURNACE => furnace(mut s)
+        _ => {}
+    }
+    passages(mut s, room)
+    let out = s.close(mut g)
+    if room != world.KITCHEN { hew(mut g, mut out, room, fine)? }
+    out
+}
+
+/// Fills in the skins that only these rooms use.
+pub fn skin_of(kit: Kit, skin: u64, warm: f32) -> bloodshot.Material3D {
+    match skin {
+        ICE => kit.ice.clone()
+        SNOW => kit.snow.clone()
+        ROCK => kit.rock.clone()
+        BRICK => kit.brick.clone()
+        TIMBER => kit.timber.clone()
+        IRON => kit.iron.clone()
+        BRASS => kit.brass.clone()
+        COPPER => kit.copper.clone()
+        PLASTER => kit.plaster.clone()
+        PLANK => kit.plank.clone()
+        CURTAIN => bloodshot.Material3D { albedo: v(0.42, 0.045, 0.30), roughness: 0.85, diffuse_transmission: 0.25, fuzz_weight: 0.3, fuzz_color: v(0.9, 0.4, 0.8), weather: bloodshot.Weathering { micro_bump: 0.3, scale: 90.0 } }
+        ENAMEL => bloodshot.Material3D { albedo: v(0.62, 0.70, 0.72), roughness: 0.30, clearcoat: 0.8, coat_roughness: 0.06, weather: bloodshot.Weathering { mottle: 0.2, scale: 12.0, roughness_breakup: 0.3 } }
+        PAPER => bloodshot.Material3D { albedo: v(0.66, 0.58, 0.44), roughness: 0.9, weather: bloodshot.Weathering { mottle: 0.4, scale: 14.0 } }
+        CHALK => bloodshot.Material3D { albedo: v(0.86, 0.88, 0.88), roughness: 1.0, weather: bloodshot.Weathering { mottle: 0.6, scale: 110.0 } }
+        BREAD => bloodshot.Material3D { albedo: v(0.36, 0.17, 0.065), roughness: 0.75, weather: bloodshot.Weathering { mottle: 0.7, micro_bump: 1.2, scale: 26.0, top_amount: 0.5, top_color: v(0.66, 0.55, 0.40), top_threshold: 0.55 } }
+        STEEL => bloodshot.Material3D { albedo: v(0.60, 0.63, 0.66), metallic: 1.0, roughness: 0.24, weather: bloodshot.Weathering { roughness_breakup: 0.6, scale: 30.0 } }
+        LAMP => bloodshot.Material3D { emission: v(26.0, 12.0, 3.6), shadow_group: 1u8 }
+        EMBER => if warm > 0.0 { bloodshot.Material3D { emission: v(5.0, 1.15, 1.55).mul(warm), shadow_group: 1u8 } } else { bloodshot.Material3D { albedo: v(0.02, 0.02, 0.02), roughness: 0.8 } }
+        _ => bloodshot.Material3D {}
+    }
+}

@@ -1,0 +1,257 @@
+/// Where there is room to walk: the height of the floor, and how far it is to whatever is in the way.
+namespace bake
+
+pub const CELL: f32 = 0.06
+/// How much room he needs on either side. Among the spikes he goes sideways, rather than catch on every one of them.
+fn girth(room: u64) -> f32 { if room == world.CAVERN { 0.16 } else { 0.23 } }
+/// How high he can step.
+const STEP: f32 = 0.24
+
+pub struct Floor { pub w: u64 = 0, pub h: u64 = 0, pub x0: f32 = 0.0, pub z0: f32 = 0.0, pub high: Vec<f32> = [], pub free: Vec<f32> = [], pub cover: Vec<u8> = [] }
+
+fn Floor.cell(f: Floor, p: world.P3) -> u64 { ((p.z - f.z0) / CELL).to_u64() * f.w + ((p.x - f.x0) / CELL).to_u64() }
+
+/// How far he may stray from the paths of the story, where the ground goes on but there is nothing more to see.
+const LEASH: f32 = 24.0
+
+/// Squared distance to the nearest marked cell, in cells.
+fn spread(mark: Vec<bool>, w: u64, h: u64) -> Vec<f32> {
+    let far: f32 = 1.0e9
+    let d: Vec<f32> = Vec.with_capacity<f32>(w * h)
+    for m in mark { d.push(if m { 0.0 } else { far }) }
+    let line = Vec.filled<f32>(std.num.max(w, h), 0.0)
+    let v = Vec.filled<u64>(std.num.max(w, h) + 1, 0)
+    let z = Vec.filled<f32>(std.num.max(w, h) + 2, 0.0)
+    for pass in 0..2u64 {
+        let n = if pass == 0 { h } else { w }
+        for o in 0..(if pass == 0 { w } else { h }) {
+            for i in 0..n { line[i] = if pass == 0 { d[i * w + o] } else { d[o * w + i] } }
+            let k: u64 = 0
+            v[0] = 0
+            z[0] = -1.0e20
+            z[1] = 1.0e20
+            for q in 1..n {
+                let fq = q.to_f32()
+                let s = (line[q] + fq * fq - line[v[k]] - v[k].to_f32() * v[k].to_f32()) / (2.0 * (fq - v[k].to_f32()))
+                while k > 0 && s <= z[k] { k -= 1; s = (line[q] + fq * fq - line[v[k]] - v[k].to_f32() * v[k].to_f32()) / (2.0 * (fq - v[k].to_f32())) }
+                if s > z[k] { k += 1 }
+                v[k] = q
+                z[k] = s
+                z[k + 1] = 1.0e20
+            }
+            k = 0
+            for q in 0..n {
+                while z[k + 1] < q.to_f32() { k += 1 }
+                let g = q.to_f32() - v[k].to_f32()
+                let r = g * g + line[v[k]]
+                if pass == 0 { d[q * w + o] = r } else { d[o * w + q] = r }
+            }
+        }
+    }
+    d
+}
+
+/// The grate over the dry channel holds him, though a ray falls through it.
+fn grating(room: u64, p: world.P3) -> bool {
+    if room != world.MOUTH { return false }
+    let c = std.f32.cos(0.60)
+    let s = std.f32.sin(0.60)
+    let dx = p.x - world.GRATE.x
+    let dz = p.z - world.GRATE.z
+    std.f32.abs(dx * c - dz * s) < 0.80 && std.f32.abs(dx * s + dz * c) < 0.68
+}
+
+/// Whether something is over, or in, one of the level passages.
+fn over_way(room: u64, p: world.P3) -> bool {
+    for w in world.WAYS { if (w.a == room || w.b == room) && w.b != world.CAVERN && w.off_in(room, w.from(world.abroad(room, p))) < 1.5 { return true } }
+    false
+}
+
+pub fn walkable(t: Tree, m: Mesh, room: u64, mut say: str) -> Floor {
+    let f = Floor {}
+    let reach = LEASH
+    let rails = world.rails(room)
+    let lo = world.p3(1.0e9, 0.0, 1.0e9)
+    let hi = world.p3(-1.0e9, 0.0, -1.0e9)
+    let stands: Vec<world.P3> = []
+    for i in 0..world.STANDS.len() { let s = world.STANDS[i]; if s.room == room && i != world.OPEN_HOUSE && !(s.at.x == 0.0 && s.at.z == 0.0) { stands.push(s.at) } }
+    for s in stands { lo.x = std.f32.min(lo.x, s.x); lo.z = std.f32.min(lo.z, s.z); hi.x = std.f32.max(hi.x, s.x); hi.z = std.f32.max(hi.z, s.z) }
+    f.x0 = lo.x - reach - 0.5
+    f.z0 = lo.z - reach - 0.5
+    f.w = ((hi.x - lo.x + reach * 2.0 + 1.0) / CELL).to_u64()
+    f.h = ((hi.z - lo.z + reach * 2.0 + 1.0) / CELL).to_u64()
+    let none: f32 = -999.0
+    f.high = Vec.filled<f32>(f.w * f.h, none)
+    let down = world.p3(0.0, -1.0, 0.0)
+    let todo: Vec<u64> = []
+    for s in stands {
+        let hit = t.cast(s, down, 3.0, false)
+        if hit.tri == MISS { say.push("no floor under ${s.x} ${s.z}\n"); continue }
+        let c = f.cell(s)
+        if f.high[c] == none { f.high[c] = s.y - hit.t; todo.push(c) }
+    }
+    let at: u64 = 0
+    while at < todo.len() {
+        let c = todo[at]
+        at += 1
+        let y = f.high[c]
+        let cx = c % f.w
+        let cz = c / f.w
+        for k in 0..4u64 {
+            if (k == 0 && cx == 0) || (k == 1 && cx + 1 >= f.w) || (k == 2 && cz == 0) || (k == 3 && cz + 1 >= f.h) { continue }
+            let n = match k { 0 => c - 1, 1 => c + 1, 2 => c - f.w, _ => c + f.w }
+            if f.high[n] != none { continue }
+            let p = world.p3(f.x0 + ((n % f.w).to_f32() + 0.5) * CELL, y + 0.50, f.z0 + ((n / f.w).to_f32() + 0.5) * CELL)
+            let off: f32 = 1.0e9
+            for r in rails {
+                let bx = r.b.x - r.a.x
+                let bz = r.b.z - r.a.z
+                let q = world.clamp01(((p.x - r.a.x) * bx + (p.z - r.a.z) * bz) / std.f32.max(bx * bx + bz * bz, 0.0001))
+                let ex = p.x - r.a.x - bx * q
+                let ez = p.z - r.a.z - bz * q
+                off = std.f32.min(off, ex * ex + ez * ez)
+            }
+            if off > reach * reach { continue }
+            let hit = t.cast(p, down, 1.0, false)
+            let plate = grating(room, p)
+            // he steps over the crack at the foot of the pillar
+            let cleft = room == world.CAVERN && world.cleft(p.x, p.z) > -0.10
+            if !plate && !cleft && (hit.tri == MISS || hit.back) { continue }
+            let g = if plate { 0.05f32 } else if cleft { std.f32.max(y - 0.02, world.cavern_ground(p.x, p.z) - 0.02) } else { p.y - hit.t }
+            if std.f32.abs(g - y) > STEP { continue }
+            // the mountain can be climbed on the outside too, but over a passage it is the passage's floor that counts
+            if g > 0.7 && over_way(room, p) { continue }
+            f.high[n] = g
+            todo.push(n)
+        }
+    }
+    // whatever stands between his shins and his hat is in the way. In the passages dwarfs cut, he ducks under the lintels
+    let block: Vec<bool> = []
+    let hat: Vec<f32> = []
+    for i in 0..f.high.len() {
+        block.push(f.high[i] == none)
+        let tall: f32 = 1.76
+        if f.high[i] != none {
+            let here = world.abroad(room, world.p3(f.x0 + ((i % f.w).to_f32() + 0.5) * CELL, f.high[i], f.z0 + ((i / f.w).to_f32() + 0.5) * CELL))
+            for w in world.WAYS { if (w.a == room || w.b == room) && w.off(w.from(here), 5.5, 5.5) < 1.6 { tall = 1.62 } }
+        }
+        hat.push(tall)
+    }
+    for i in 0..m.idx.len() / 3 {
+        let a = m.idx[i * 3].to_u64() * 3
+        let b = m.idx[i * 3 + 1].to_u64() * 3
+        let c = m.idx[i * 3 + 2].to_u64() * 3
+        let p = world.p3(m.pos[a], m.pos[a + 1], m.pos[a + 2])
+        let u = world.p3(m.pos[b], m.pos[b + 1], m.pos[b + 2]).sub(p)
+        let v = world.p3(m.pos[c], m.pos[c + 1], m.pos[c + 2]).sub(p)
+        let l = std.f32.max(std.f32.max(u.length(), v.length()), u.sub(v).length())
+        let n = std.num.min((l / 0.03).to_u64() + 1, 600)
+        for j in 0..n + 1 { for k in 0..n + 1 - j {
+            let q = p.add(u.mul(j.to_f32() / n.to_f32())).add(v.mul(k.to_f32() / n.to_f32()))
+            if q.x <= f.x0 || q.z <= f.z0 { continue }
+            let cx = ((q.x - f.x0) / CELL).to_u64()
+            let cz = ((q.z - f.z0) / CELL).to_u64()
+            if cx >= f.w || cz >= f.h { continue }
+            let g = f.high[cz * f.w + cx]
+            if g != none && q.y > g + 0.36 && q.y < g + hat[cz * f.w + cx] { block[cz * f.w + cx] = true }
+        } }
+    }
+    // nor does he climb what is steeper than stairs, or go on in a passage where the next room has long taken over
+    for i in 0..f.high.len() {
+        let x = i % f.w
+        let z = i / f.w
+        if x < 3 || z < 3 || x + 3 >= f.w || z + 3 >= f.h || f.high[i] == none { continue }
+        let steep: f32 = 0.34
+        let here = world.abroad(room, world.p3(f.x0 + (x.to_f32() + 0.5) * CELL, f.high[i], f.z0 + (z.to_f32() + 0.5) * CELL))
+        for w in world.WAYS {
+            if w.a != room && w.b != room { continue }
+            let q = w.from(here)
+            if w.off(q, 9.0, 9.0) > 1.6 { continue }
+            if w.past(room, q) { block[i] = true }
+            if w.b == world.CAVERN { steep = 0.46 }
+        }
+        for q in [(f.high[i - 3], f.high[i + 3]), (f.high[i - 3 * f.w], f.high[i + 3 * f.w])] { if q.0 != none && q.1 != none && std.f32.abs(q.0 - q.1) > steep { block[i] = true } }
+        if room == world.CAVERN { for q in world.LAID { if world.beside_line(f.x0 + (x.to_f32() + 0.5) * CELL, f.z0 + (z.to_f32() + 0.5) * CELL, q.0.x, q.0.z, q.1.x, q.1.z) < 0.10 { block[i] = true } } }
+    }
+    let gap = spread(block, f.w, f.h)
+    let need = girth(room) / CELL
+    let open: Vec<bool> = []
+    for d in gap { open.push(d > need * need) }
+    // of that, only what can be reached from where the story puts him
+    let mine = Vec.filled<bool>(f.w * f.h, false)
+    todo.clear()
+    let seeds: Vec<u64> = []
+    for s in stands {
+        let c = f.cell(s)
+        let best: u64 = 0
+        let least: f32 = 1.0e9
+        for i in 0..open.len() {
+            if !open[i] { continue }
+            let dx = (i % f.w).to_f32() - (c % f.w).to_f32()
+            let dz = (i / f.w).to_f32() - (c / f.w).to_f32()
+            if dx * dx + dz * dz < least { least = dx * dx + dz * dz; best = i }
+        }
+        let off = std.f32.sqrt(least) * CELL
+        if off > 0.10 { say.push("stand at ${s.x} ${s.z} is ${off} m from where there is room to stand\n") }
+        seeds.push(best)
+    }
+    mine[seeds[0]] = true
+    todo.push(seeds[0])
+    at = 0
+    while at < todo.len() {
+        let c = todo[at]
+        at += 1
+        for k in 0..4u64 {
+            let cx = c % f.w
+            let cz = c / f.w
+            if (k == 0 && cx == 0) || (k == 1 && cx + 1 >= f.w) || (k == 2 && cz == 0) || (k == 3 && cz + 1 >= f.h) { continue }
+            let n = match k { 0 => c - 1, 1 => c + 1, 2 => c - f.w, _ => c + f.w }
+            if open[n] && !mine[n] { mine[n] = true; todo.push(n) }
+        }
+    }
+    for i in 0..seeds.len() { if !mine[seeds[i]] { say.push("stand at ${stands[i].x} ${stands[i].z} cannot be walked to\n") } }
+    say.push("room $room: ${todo.len().to_f32() * CELL * CELL} square metres to walk in\n")
+    // distance to the edge of all that: positive inside
+    let theirs: Vec<bool> = []
+    for q in mine { theirs.push(!q) }
+    let inside = spread(theirs, f.w, f.h)
+    let outside = spread(mine, f.w, f.h)
+    f.free = Vec.with_capacity<f32>(f.w * f.h)
+    for i in 0..mine.len() { f.free.push(if mine[i] { std.f32.sqrt(inside[i]) - 0.5 } else { 0.5 - std.f32.sqrt(outside[i]) }) }
+    // his head does not follow every pebble
+    for _ in 0..3u64 {
+        for pass in 0..2u64 {
+            let was = f.high.clone()
+            for i in 0..was.len() {
+                let sum: f32 = 0.0
+                let n: f32 = 0.0
+                for k in 0..7u64 {
+                    let c = if pass == 0 { i % f.w } else { i / f.w }
+                    let q = c + k
+                    if q < 3 || q - 3 >= (if pass == 0 { f.w } else { f.h }) { continue }
+                    let j = if pass == 0 { i + k - 3 } else { i + k * f.w - 3 * f.w }
+                    if was[j] == none || (was[i] != none && std.f32.abs(was[j] - was[i]) > 0.5) { continue }
+                    sum += was[j]
+                    n += 1.0
+                }
+                if n > 0.0 { f.high[i] = sum / n }
+            }
+        }
+    }
+    // where the stone of the scepter cannot find him, if he ducks
+    f.cover = Vec.filled<u8>(f.w * f.h, 0u8)
+    if room == world.CAVERN {
+        for i in 0..mine.len() {
+            if !mine[i] { continue }
+            let hid = true
+            for up in [0.45f32, 0.85, 1.20] {
+                let p = world.p3(f.x0 + ((i % f.w).to_f32() + 0.5) * CELL, f.high[i] + up, f.z0 + ((i / f.w).to_f32() + 0.5) * CELL)
+                let d = p.sub(world.STONE)
+                let l = d.length()
+                if t.cast(world.STONE.add(d.mul(0.5 / l)), d.mul(1.0 / l), l - 0.55, true).tri == MISS { hid = false }
+            }
+            if hid { f.cover[i] = 1 }
+        }
+    }
+    f
+}

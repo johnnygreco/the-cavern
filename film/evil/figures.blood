@@ -1,0 +1,688 @@
+/// Everyone who lives, or lies, in the mountain.
+namespace bloodshot.evil
+
+priv fn ball(p: bloodshot.V3, x: f32, y: f32, z: f32, r: f32) -> f32 {
+    let dx = p.x - x
+    let dy = p.y - y
+    let dz = p.z - z
+    std.f32.sqrt(dx * dx + dy * dy + dz * dz) - r
+}
+
+/// Ellipsoid, close to exact near its surface.
+priv fn egg(p: bloodshot.V3, c: bloodshot.V3, r: bloodshot.V3) -> f32 {
+    let x = p.x - c.x
+    let y = p.y - c.y
+    let z = p.z - c.z
+    let a = std.f32.sqrt((x / r.x) * (x / r.x) + (y / r.y) * (y / r.y) + (z / r.z) * (z / r.z))
+    let bx = x / (r.x * r.x)
+    let by = y / (r.y * r.y)
+    let bz = z / (r.z * r.z)
+    let b = std.f32.sqrt(bx * bx + by * by + bz * bz)
+    if b < 0.0001 { return 0.0 - std.f32.min(r.x, std.f32.min(r.y, r.z)) }
+    a * (a - 1.0) / b
+}
+
+/// Tapered limb between two joints.
+priv fn limb(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, ra: f32, rb: f32) -> f32 {
+    let pa = p.sub(a)
+    let ba = b.sub(a)
+    let t = std.f32.clamp(pa.dot(ba) / ba.dot(ba), 0.0, 1.0)
+    pa.sub(ba.mul(t)).length() - world.mix(ra, rb, t)
+}
+
+// ---- the evil wizard ----------------------------------------------------------------------------
+
+/// The middle of his robe, traced from the painting and lifted a little so that the air under him shows.
+pub fn wizard_home() -> bloodshot.V3 { q(world.unproject(91.0, 54.5, 7.2)).add(v(0.0, 0.17, 0.0)) }
+
+/// The four eyes embroidered on his robe, as painted: middle of each, on the front of the cloth.
+const EMBLEMS: [world.P3; 4] = [
+    world.P3 { x: -0.172, y: 0.170, z: 0.0 }, world.P3 { x: 0.158, y: 0.170, z: 0.0 }
+    world.P3 { x: -0.178, y: -0.205, z: 0.0 }, world.P3 { x: 0.166, y: -0.205, z: 0.0 }
+]
+/// The middle of his skull.
+const SKULL: world.P3 = world.P3 { x: -0.004, y: 0.548, z: 0.040 }
+const EYE_R: f32 = 0.0135
+
+/// Which thread covers this point of the front of the robe.
+@derive(Copy, Eq)
+pub enum Thread { Cloth, White, Black, Pink }
+
+priv fn thread_at(p: bloodshot.V3) -> Thread {
+    if p.z < 0.02 { return .Cloth }
+    for i in 0..4u64 {
+        let e = EMBLEMS[i]
+        let a = p.x - e.x
+        let b = p.y - e.y
+        if std.f32.abs(a) > 0.19 || std.f32.abs(b) > 0.19 { continue }
+        // the brow is a plain black arc
+        let arc = 0.112 - a * a * 2.5
+        if std.f32.abs(a + 0.005) < 0.150 && std.f32.abs(b - arc) < 0.0085 { return .Black }
+        let w = a / 0.148
+        let open = 0.071 * (1.0 - w * w)
+        let edge = std.f32.abs(b) - open
+        if edge > 0.0085 || std.f32.abs(w) > 1.04 { continue }
+        if edge > -0.0050 { return .Black }
+        let gx = a + 0.019
+        let gy = b - 0.017
+        if gx * gx + gy * gy < 0.021 * 0.021 { return .Pink }
+        if a * a + b * b < 0.060 * 0.060 { return .Black }
+        return .White
+    }
+    .Cloth
+}
+
+@derive(Copy)
+pub struct WizardRobe { pub seed: u32 }
+
+impl bloodshot.SdfField for WizardRobe {
+    fn dist(f: WizardRobe, p: bloodshot.V3) -> f32 {
+        let ns = bloodshot.Noise { seed: f.seed }
+        // hangs like a drop: narrow shoulders, a full belly of cloth, gathered to a point that touches nothing
+        let k = world.clamp01((p.y + 0.44) / 0.86)
+        let swell = world.mix(1.06, 0.78, k) + 0.10 * std.f32.sin(k * 3.1416)
+        let gather = world.smooth(-0.26, -0.50, p.y)
+        let r = 1.0 - gather * 0.42
+        let d = egg(v(p.x / swell, p.y, p.z / swell), v(0.0, -0.01, 0.0), v(0.350 * r + 0.02, 0.455, 0.285 * r + 0.02))
+        d = smin(d, limb(p, v(-0.13, 0.355, -0.01), v(0.13, 0.355, -0.01), 0.088, 0.088), 0.10)
+        // folds fall from the collar and twist together at the bottom; the front is held flat by the embroidery
+        let ang = std.f32.atan2(p.x, p.z)
+        let front = world.smooth(1.35, 0.75, std.f32.abs(ang)) * world.smooth(-0.42, -0.32, p.y)
+        let slack = ns.fbm3(p.x * 2.2, p.y * 1.2, p.z * 2.2, 2u32)
+        let twist = ang * 13.0 + slack * 3.6 + gather * 5.0 + std.f32.sin(p.y * 6.0 + ang * 2.0) * 0.6
+        // cloth folds are round on top and pinched between
+        let fold = std.f32.abs(std.f32.sin(twist * 0.5))
+        let deep = (0.62 - std.f32.pow(fold, 0.55)) * world.mix(0.040, 0.0075, front) * world.smooth(0.44, 0.10, p.y)
+        // drag lines swing from each shoulder down to the gathered point
+        let ax = std.f32.abs(p.x)
+        let fall = std.f32.sin((ax * 1.5 + (0.40 - p.y) * 0.55 + slack * 0.05) * 58.0)
+        let swag = (std.f32.abs(fall) - 0.6) * 0.0085 * world.smooth(-0.02, 0.10, p.y) * world.smooth(0.40, 0.30, p.y) * world.smooth(0.04, 0.12, ax)
+        let drag = slack * 0.012 + swag
+        // stiff standing collar, open at the throat
+        let cx = p.x
+        let cz = p.z - 0.020
+        let ring = std.f32.sqrt(cx * cx + cz * cz)
+        let flare = 0.098 + (p.y - 0.395) * 0.42
+        let rim = 0.505 - world.smooth(0.0, 0.10, p.z) * 0.075
+        let collar = std.f32.max(std.f32.abs(ring - flare) - 0.0075, std.f32.max(p.y - rim, 0.34 - p.y))
+        // raised thread
+        let raised = if thread_at(p) is .Cloth { 0.0f32 } else { 0.0028 + 0.0008 * std.f32.sin((p.x * 0.7 + p.y) * 900.0) }
+        std.f32.min(d + deep + drag - raised, collar) * 0.74
+    }
+}
+
+pub fn WizardRobe.paint(_f: WizardRobe, p: bloodshot.V3) -> bloodshot.Paint3D {
+    let hem = world.smooth(-0.34, -0.50, p.y)
+    match thread_at(p) {
+        .Cloth => bloodshot.Paint3D { tint: v(0.022, 0.31, 0.34).lerp(v(0.30, 0.55, 0.62), hem * 0.7), source: p }
+        .White => bloodshot.Paint3D { tint: v(0.82, 0.84, 0.84), source: p, roughness_delta: -0.42 }
+        .Black => bloodshot.Paint3D { tint: v(0.010, 0.010, 0.016), source: p, roughness_delta: -0.36 }
+        .Pink => bloodshot.Paint3D { tint: v(0.86, 0.22, 0.80), source: p, roughness_delta: -0.45 }
+    }
+}
+
+/// An old, starved, clever face. Local to the skull, facing +Z, in metres.
+@derive(Copy)
+pub struct WizardFace { pub seed: u32 }
+
+impl bloodshot.SdfField for WizardFace {
+    fn dist(f: WizardFace, w: bloodshot.V3) -> f32 {
+        let p = w.sub(q(SKULL))
+        let m = v(std.f32.abs(p.x), p.y, p.z)
+        let d = egg(p, v(0.0, 0.030, -0.022), v(0.080, 0.100, 0.098))
+        // long jaw to a pointed chin
+        d = smin(d, egg(p, v(0.0, -0.052, 0.012), v(0.054, 0.072, 0.066)), 0.035)
+        d = smin(d, ball(p, 0.0, -0.112, 0.056, 0.0175), 0.030)
+        // cheekbones stand out over hollow cheeks
+        d = smin(d, egg(m, v(0.052, -0.010, 0.050), v(0.024, 0.015, 0.026)), 0.020)
+        d = 0.0 - smin(0.0 - d, ball(m, 0.066, -0.058, 0.060, 0.026), 0.030)
+        // heavy brow, close-set sockets
+        d = smin(d, limb(m, v(0.006, 0.030, 0.077), v(0.054, 0.040, 0.052), 0.0115, 0.0095), 0.012)
+        d = 0.0 - smin(0.0 - d, egg(m, v(0.0245, 0.010, 0.082), v(0.0195, 0.0145, 0.022)), 0.010)
+        // a long hooked nose
+        d = smin(d, limb(p, v(0.0, 0.022, 0.076), v(0.0, -0.022, 0.108), 0.0090, 0.0120), 0.010)
+        d = smin(d, limb(p, v(0.0, -0.022, 0.108), v(0.0, -0.044, 0.101), 0.0120, 0.0085), 0.008)
+        d = smin(d, ball(m, 0.0125, -0.036, 0.090, 0.0085), 0.008)
+        d = 0.0 - smin(0.0 - d, ball(m, 0.0070, -0.0440, 0.0945, 0.0035), 0.003)
+        // lids: slits over the eyeballs
+        let ex = m.x - 0.0245
+        let ey = p.y - 0.0095
+        let lid = std.f32.abs(m.sub(v(0.0245, 0.0095, 0.0665)).length() - (EYE_R + 0.0022)) - 0.0016
+        let slit = 0.0062 * (1.0 - (ex / 0.0145) * (ex / 0.0145)) - std.f32.abs(ey + 0.0010 + ex * 0.10)
+        d = smin(d, std.f32.max(lid, slit), 0.004)
+        // the mouth: thin, wide, turned down, a little open
+        let mx = m.x
+        let my = p.y + 0.0735 + mx * mx * 5.5
+        let front = 0.079 - mx * mx * 9.0
+        d = smin(d, std.f32.max(limb(p, v(-0.024, -0.0685 - 0.0031, front), v(0.024, -0.0685 - 0.0031, front), 0.0056, 0.0056), mx - 0.034), 0.006)
+        d = 0.0 - smin(0.0 - d, std.f32.max(std.f32.max(std.f32.abs(my) - 0.0026 * (1.0 - mx / 0.036), mx - 0.034), 0.060 - p.z), 0.0022)
+        // lines beside the nose and across the brow
+        let crease = limb(m, v(0.018, -0.030, 0.092), v(0.039, -0.078, 0.066), 0.0022, 0.0018)
+        d = 0.0 - smin(0.0 - d, crease, 0.006)
+        let lines = std.f32.sin(p.y * 520.0 + std.f32.sin(p.x * 40.0) * 1.2) * 0.0009 * world.smooth(0.045, 0.062, p.y)
+            + std.f32.sin((mx * 1.4 + p.y * 0.5) * 620.0) * 0.0007 * world.smooth(0.036, 0.048, mx) * world.smooth(0.030, 0.0, p.y)
+        // bags under the eyes
+        let bag = m.sub(v(0.0245, -0.0085, 0.0760))
+        d = smin(d, egg(bag, v(0.0, 0.0, 0.0), v(0.0140, 0.0042, 0.0050)), 0.005)
+        // ears like jug handles, coming to a point
+        let en = m.sub(v(0.088, -0.004, -0.008))
+        let ear = egg(v(en.x * 0.86 + en.z * 0.5, en.y, en.z * 0.86 - en.x * 0.5), v(0.022, 0.006, 0.0), v(0.030, 0.046, 0.0095))
+        ear = smin(ear, limb(m, v(0.112, 0.024, -0.022), v(0.137, 0.066, -0.036), 0.0145, 0.0030), 0.016)
+        ear = 0.0 - smin(0.0 - ear, egg(v(en.x * 0.86 + en.z * 0.5, en.y, en.z * 0.86 - en.x * 0.5), v(0.022, 0.006, 0.0085), v(0.018, 0.031, 0.0065)), 0.004)
+        d = smin(d, ear, 0.008)
+        // neck
+        d = smin(d, limb(p, v(0.0, -0.090, -0.020), v(0.0, -0.215, -0.030), 0.040, 0.046), 0.025)
+        let ns = bloodshot.Noise { seed: f.seed }
+        (d + lines + ns.fbm3(p.x * 90.0, p.y * 90.0, p.z * 90.0, 3u32) * 0.0010 + ns.fbm3(p.x * 26.0, p.y * 18.0, p.z * 26.0, 2u32) * 0.0018) * 0.78
+    }
+}
+
+/// Bone-pale, blue in the hollows, raw at the nose, lids and ears, black inside the mouth.
+pub fn WizardFace.paint(_f: WizardFace, w: bloodshot.V3) -> bloodshot.Paint3D {
+    let p = w.sub(q(SKULL))
+    let mx = std.f32.abs(p.x)
+    let t = v(0.66, 0.70, 0.74)
+    let nose = world.smooth(0.030, 0.006, p.sub(v(0.0, -0.030, 0.108)).length())
+    let ear = world.smooth(0.092, 0.120, mx)
+    let lid = world.smooth(0.024, 0.012, v(mx, p.y, p.z).sub(v(0.0245, 0.0095, 0.078)).length())
+    t = t.lerp(v(0.70, 0.42, 0.50), std.f32.max(nose, ear) * 0.50).lerp(v(0.40, 0.22, 0.36), lid * 0.75)
+    let hollow = world.smooth(0.036, 0.012, v(mx, p.y, p.z).sub(v(0.058, -0.050, 0.058)).length())
+    t = t.lerp(v(0.42, 0.50, 0.60), hollow * 0.55)
+    let my = std.f32.abs(p.y + 0.0735 + mx * mx * 5.5)
+    if p.z > 0.045 && mx < 0.036 {
+        t = t.lerp(v(0.46, 0.26, 0.34), world.smooth(0.0085, 0.0045, my))
+        if my < 0.0030 { t = v(0.02, 0.008, 0.015) }
+    }
+    bloodshot.Paint3D { tint: t, source: p }
+}
+
+/// The hat: a tall cone of old felt that lost its argument with gravity.
+@derive(Copy)
+pub struct WizardHat { pub seed: u32 }
+
+const HAT: [world.P3; 7] = [
+    world.P3 { x: -0.004, y: 0.602, z: 0.018 }, world.P3 { x: 0.030, y: 0.690, z: 0.010 }, world.P3 { x: 0.030, y: 0.775, z: 0.006 }
+    world.P3 { x: -0.022, y: 0.842, z: 0.010 }, world.P3 { x: -0.100, y: 0.878, z: 0.018 }, world.P3 { x: -0.190, y: 0.905, z: 0.022 }
+    world.P3 { x: -0.290, y: 0.975, z: 0.022 }
+]
+const HAT_R: [f32; 7] = [0.116, 0.102, 0.084, 0.066, 0.047, 0.029, 0.006]
+
+impl bloodshot.SdfField for WizardHat {
+    fn dist(f: WizardHat, p: bloodshot.V3) -> f32 {
+        let ns = bloodshot.Noise { seed: f.seed }
+        let h: f32 = 10.0
+        for i in 0..6u64 { h = smin(h, limb(p, q(HAT[i]), q(HAT[i + 1]), HAT_R[i], HAT_R[i + 1]), 0.022) }
+        // creases where it folds over
+        let crease = std.f32.sin((p.y * 1.0 + p.x * 0.55) * 62.0 + ns.fbm3(p.x * 9.0, p.y * 9.0, p.z * 9.0, 2u32) * 4.0) * 0.0052 * world.smooth(0.64, 0.76, p.y)
+        let soft = ns.fbm3(p.x * 8.0, p.y * 8.0, p.z * 8.0, 2u32) * 0.0070
+        // hollow, open below, with a rolled band
+        let inner = 0.0 - limb(p, v(-0.004, 0.52, 0.018), v(0.020, 0.68, 0.012), 0.109, 0.080)
+        let d = std.f32.max(std.f32.max(h + crease + soft, inner), 0.592 - p.y - p.z * 0.10)
+        let bx = p.x + 0.004
+        let bz = p.z - 0.018
+        let ring = std.f32.sqrt(bx * bx + bz * bz) - 0.117
+        let by = p.y - 0.600 - p.z * 0.10
+        let band = std.f32.sqrt(ring * ring + by * by) - 0.0125
+        let sigil = if hat_sigil(p) { 0.0022f32 } else { 0.0f32 }
+        (std.f32.min(d, band + soft * 0.5) - sigil) * 0.76
+    }
+}
+
+/// A crescent and two stars, stitched in black where the painter left three marks.
+priv fn hat_sigil(p: bloodshot.V3) -> bool {
+    if p.z < 0.0 { return false }
+    let a = p.x - 0.016
+    let b = p.y - 0.735
+    let moon = a * a + b * b < 0.036 * 0.036 && (a - 0.017) * (a - 0.017) + (b - 0.010) * (b - 0.010) > 0.030 * 0.030
+    let s1 = std.f32.abs(a - 0.012) + std.f32.abs(b - 0.012) < 0.013
+    let s2 = std.f32.abs(p.x + 0.020) + std.f32.abs(p.y - 0.815) < 0.013
+    moon || s1 || s2
+}
+
+pub fn WizardHat.paint(_f: WizardHat, p: bloodshot.V3) -> bloodshot.Paint3D {
+    if hat_sigil(p) { return bloodshot.Paint3D { tint: v(0.62, 0.66, 0.72), source: p, roughness_delta: -0.45, metallic_delta: 0.8 } }
+    let band = world.smooth(0.622, 0.612, p.y - p.z * 0.10)
+    bloodshot.Paint3D { tint: v(0.020, 0.27, 0.30).lerp(v(0.010, 0.09, 0.12), band), source: p }
+}
+
+/// A beard that froze as it grew: long strands of clear and white ice, ending in icicles.
+/// The other part is what the cold left on his lip and brows.
+@derive(Copy)
+pub struct WizardWhiskers { pub beard: bool }
+
+/// Distance to a curved strand through four points.
+priv fn strand(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, d: bloodshot.V3, r: f32) -> f32 {
+    let best: f32 = 10.0
+    let last = a
+    let steps: u64 = 9
+    for i in 1..steps + 1 {
+        let t = i.to_f32() / steps.to_f32()
+        let u = 1.0 - t
+        let q0 = a.mul(u * u * u).add(b.mul(3.0 * u * u * t)).add(c.mul(3.0 * u * t * t)).add(d.mul(t * t * t))
+        let r0 = r * (0.65 + 0.9 * (t - 0.11) * (1.0 - t + 0.11) * 2.2) * (1.0 - 0.10 * t)
+        let r1 = r * (0.65 + 0.9 * t * (1.0 - t) * 2.2) * (if i == steps { 0.10f32 } else { 1.0 - 0.45 * t * t })
+        best = std.f32.min(best, limb(p, last, q0, r0, r1))
+        last = q0
+    }
+    best
+}
+
+impl bloodshot.SdfField for WizardWhiskers {
+    fn dist(f: WizardWhiskers, p: bloodshot.V3) -> f32 {
+        let n = bloodshot.Noise { seed: 19u32 }
+        let d: f32 = 10.0
+        if f.beard {
+            if p.z < 0.02 || std.f32.abs(p.x) > 0.17 { return std.f32.max(0.03 - p.z, std.f32.abs(p.x) - 0.15) + 0.01 }
+            for i in 0..34u64 {
+                let k = i.to_f32()
+                let s = -1.0 + 2.0 * (k + 0.5) / 34.0
+                let x = s * 0.066 + (hash(k) - 0.5) * 0.008
+                let layer = hash(k * 1.9 + 0.7)
+                // longest in the middle, gathered toward one point, with stragglers
+                let long = 0.66 - 0.36 * s * s - 0.17 * hash(k * 2.7)
+                let foot = 0.475 - long
+                let z = 0.020 * layer
+                let wave = (hash(k * 4.1) - 0.5) * 0.050
+                d = smin(d, strand(p
+                    v(x, 0.476 + 0.030 * s * s, 0.094 - 0.055 * s * s + z)
+                    v(x * 1.55 + wave * 0.5, 0.400, 0.205 - 0.050 * s * s + z)
+                    v(x * 1.25 + wave, 0.475 - long * 0.55, 0.330 + z)
+                    v(x * 0.42 - wave * 0.4, foot, 0.338 + z)
+                    0.0088 + 0.0040 * hash(k * 3.3)), 0.0045)
+            }
+            // icicles that ran down and hung on
+            for i in 0..11u64 {
+                let k = i.to_f32() + 60.0
+                let x = (hash(k) - 0.5) * 0.085
+                let y = 0.16 - 0.24 * hash(k * 1.7)
+                d = smin(d, limb(p, v(x, y + 0.05, 0.345), v(x, y - 0.045 - 0.07 * hash(k * 2.9), 0.352), 0.0085, 0.0008), 0.006)
+            }
+        } else {
+            let q2 = p.sub(q(SKULL))
+            for side in 0..2u64 {
+                let sx = if side == 0 { 1.0f32 } else { -1.0f32 }
+                for i in 0..7u64 {
+                    let k = i.to_f32() + side.to_f32() * 11.0
+                    let h = i.to_f32() / 6.0
+                    d = smin(d, strand(q2
+                        v(sx * 0.003, -0.0545 - 0.005 * h, 0.0955)
+                        v(sx * (0.022 + 0.006 * h), -0.052 - 0.012 * h, 0.098)
+                        v(sx * (0.046 + 0.006 * hash(k)), -0.072 - 0.030 * h, 0.082)
+                        v(sx * (0.058 + 0.012 * hash(k + 1.0)), -0.125 - 0.045 * hash(k + 2.0), 0.074)
+                        0.0048), 0.0035)
+                }
+                for i in 0..9u64 {
+                    let k = i.to_f32() + 30.0 + side.to_f32() * 11.0
+                    let h = i.to_f32() / 8.0
+                    let bx = 0.008 + 0.046 * h
+                    d = smin(d, limb(q2, v(sx * bx, 0.034 + 0.010 * h, 0.088 - 0.030 * h), v(sx * (bx + 0.014), 0.046 + 0.012 * hash(k) - 0.018 * h, 0.092 - 0.030 * h), 0.0050, 0.0010), 0.0040)
+                }
+            }
+        }
+        (d + n.fbm3(p.x * 60.0, p.y * 22.0, p.z * 60.0, 3u32) * 0.0014) * 0.80
+    }
+}
+
+/// Sleeve and hand. `right` is the free hand; the other holds the scepter.
+@derive(Copy)
+pub struct WizardArm { pub right: bool, pub hand: bool }
+
+priv fn fist(p: bloodshot.V3, c: bloodshot.V3, side: f32) -> f32 {
+    let d = egg(p, c, v(0.052, 0.050, 0.056))
+    for i in 0..4u64 {
+        let k = i.to_f32()
+        let y = c.y + 0.038 - k * 0.025
+        let a = v(c.x + side * 0.018, y, c.z + 0.036)
+        let b = v(c.x - side * 0.034, y - 0.003, c.z + 0.050)
+        d = smin(d, limb(p, a, b, 0.0175, 0.0155), 0.007)
+        d = smin(d, limb(p, a, v(c.x + side * 0.030, y, c.z - 0.012), 0.018, 0.021), 0.010)
+    }
+    smin(d, limb(p, v(c.x - side * 0.022, c.y + 0.040, c.z + 0.018), v(c.x + side * 0.014, c.y + 0.058, c.z + 0.058), 0.021, 0.016), 0.010)
+}
+
+/// A wide sleeve along two bones, opening at the wrist and hanging below it.
+priv fn sleeve(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, hang: bloodshot.V3) -> f32 {
+    let ns = bloodshot.Noise { seed: 31u32 }
+    let d = smin(limb(p, a, b, 0.108, 0.086), limb(p, b, c, 0.086, 0.112), 0.08)
+    d = smin(d, limb(p, b.lerp(c, 0.55), hang, 0.070, 0.022), 0.07)
+    // cloth drags along the arm, in rings at the elbow and long folds at the cuff
+    let along = p.sub(a).dot(c.sub(a).unit())
+    let ring = std.f32.sin(along * 62.0 + ns.fbm3(p.x * 6.0, p.y * 6.0, p.z * 6.0, 2u32) * 5.0) * 0.0060
+    let turn = std.f32.atan2(p.y - world.mix(b.y, c.y, 0.5), p.z)
+    let long = std.f32.sin(turn * 5.0 + along * 4.0) * 0.0075
+    let near = world.smooth(0.10, 0.34, along)
+    let dir = c.sub(b).unit()
+    let cut = p.sub(c).dot(dir.add(v(0.0, -0.35, 0.0)).unit())
+    let inner = 0.0 - limb(p, b.lerp(c, 0.30), c.add(dir.mul(0.10)), 0.052, 0.110)
+    std.f32.max(std.f32.max(d + world.mix(ring, long, near), cut), inner) * 0.66
+}
+
+impl bloodshot.SdfField for WizardArm {
+    fn dist(f: WizardArm, p: bloodshot.V3) -> f32 {
+        if f.right {
+            let hand = v(0.690, 0.412, 0.045)
+            if f.hand { return smin(fist(p, hand, -1.0), limb(p, v(0.50, 0.32, 0.03), v(0.66, 0.395, 0.035), 0.030, 0.026), 0.02) * 0.85 }
+            return sleeve(p, v(0.10, 0.345, 0.0), v(0.44, 0.300, 0.02), v(0.635, 0.375, 0.04), v(0.655, 0.235, 0.03))
+        }
+        let hand = v(-0.722, 0.540, 0.045)
+        if f.hand { return smin(fist(p, hand, 1.0), limb(p, v(-0.54, 0.455, 0.03), v(-0.70, 0.525, 0.035), 0.030, 0.026), 0.02) * 0.85 }
+        sleeve(p, v(-0.12, 0.350, 0.0), v(-0.48, 0.430, 0.02), v(-0.672, 0.505, 0.04), v(-0.715, 0.350, 0.03))
+    }
+}
+
+/// The scepter's crown: a burst of clear ice around the stone.
+@derive(Copy)
+pub struct ScepterCrown { pub seed: u32 }
+
+impl bloodshot.SdfField for ScepterCrown {
+    fn dist(_f: ScepterCrown, p: bloodshot.V3) -> f32 {
+        let d: f32 = 10.0
+        for i in 0..15u64 {
+            let k = i.to_f32()
+            // even points on a sphere, with the ones facing the eye pushed aside so the stone shows
+            let y = 1.0 - (k + 0.5) * 2.0 / 15.0
+            let r = std.f32.sqrt(1.0 - y * y)
+            let a = k * 2.39996
+            let n = v(std.f32.cos(a) * r, y, std.f32.sin(a) * r * 0.62).unit()
+            let long = 0.21 + 0.11 * hash(k * 1.7 + 0.3)
+            let t = std.f32.clamp(p.dot(n), 0.055, long)
+            let off = p.sub(n.mul(t))
+            let w = 0.034 * (1.0 - (t - 0.055) / (long - 0.055)) + 0.0015
+            let u = n.cross(v(0.3, 0.9, 0.2)).unit()
+            let q2 = n.cross(u)
+            let hx = std.f32.abs(off.dot(u))
+            let hy = std.f32.abs(off.dot(q2))
+            let six = std.f32.max(hx, hx * 0.5 + hy * 0.866)
+            d = std.f32.min(d, std.f32.max(six - w, std.f32.max(p.dot(n) - long, 0.0 - p.dot(n))))
+        }
+        // a broken cradle that holds the stone from behind
+        let cradle = std.f32.max(p.length() - 0.128, 0.112 - p.length())
+        d = std.f32.min(d, std.f32.max(cradle, p.z + 0.035 + 0.03 * std.f32.sin(p.x * 40.0) * std.f32.sin(p.y * 40.0)))
+        d * 0.8
+    }
+}
+
+// ---- the ice dwarfs -----------------------------------------------------------------------------
+
+/// Built standing, laid down by the scene. `pose` picks how the arms and knees fell.
+@derive(Copy)
+pub struct Dwarf { pub pose: u32 }
+
+@derive(Copy)
+struct DwarfParts { coat: f32, skin: f32, beard: f32, hat: f32, boot: f32, belt: f32 }
+
+priv fn dwarf_parts(pose: u32, p: bloodshot.V3) -> DwarfParts {
+    let ns = bloodshot.Noise { seed: 57u32 + pose }
+    let k = pose.to_f32()
+    let folds = std.f32.sin(p.y * 38.0 + ns.fbm3(p.x * 6.0, p.y * 4.0, p.z * 6.0, 2u32) * 9.0) * 0.006
+    let coat = smin(egg(p, v(0.0, 0.58, 0.0), v(0.225, 0.30, 0.185)), egg(p, v(0.0, 0.42, 0.02), v(0.245, 0.20, 0.205)), 0.08)
+    // skirt of the coat
+    coat = smin(coat, limb(p, v(0.0, 0.36, 0.0), v(0.0, 0.24, 0.0), 0.215, 0.235), 0.06)
+    let sh_l = v(-0.215, 0.74, 0.0)
+    let sh_r = v(0.215, 0.74, 0.0)
+    let el_l = sh_l.add(v(-0.13 - 0.05 * k, 0.05 * k - 0.12, 0.10))
+    let el_r = sh_r.add(v(0.17, 0.11 - 0.09 * k, 0.05))
+    let ha_l = el_l.add(v(-0.03 + 0.10 * k, -0.17 + 0.05 * k, 0.12))
+    let ha_r = el_r.add(v(0.07 - 0.05 * k, 0.20 - 0.13 * k, 0.06))
+    coat = smin(coat, limb(p, sh_l, el_l, 0.092, 0.075), 0.05)
+    coat = smin(coat, limb(p, el_l, ha_l, 0.075, 0.066), 0.04)
+    coat = smin(coat, limb(p, sh_r, el_r, 0.092, 0.075), 0.05)
+    coat = smin(coat, limb(p, el_r, ha_r, 0.075, 0.066), 0.04)
+    let kn_l = v(-0.12, 0.20, 0.13 + 0.05 * k)
+    let kn_r = v(0.13, 0.17, 0.05)
+    let ft_l = v(-0.13, -0.02, 0.03 - 0.04 * k)
+    let ft_r = v(0.17, -0.06, 0.02)
+    coat = smin(coat, limb(p, v(-0.10, 0.32, 0.0), kn_l, 0.105, 0.088), 0.05)
+    coat = smin(coat, limb(p, v(0.10, 0.32, 0.0), kn_r, 0.105, 0.088), 0.05)
+    let boot = smin(limb(p, kn_l, ft_l, 0.082, 0.078), limb(p, ft_l, ft_l.add(v(-0.02, -0.035, 0.14)), 0.074, 0.060), 0.04)
+    boot = std.f32.min(boot, smin(limb(p, kn_r, ft_r, 0.082, 0.078), limb(p, ft_r, ft_r.add(v(0.03, -0.035, 0.14)), 0.074, 0.060), 0.04))
+    let skin = smin(ball(p, 0.0, 0.975, 0.03, 0.142), egg(p, v(0.0, 0.965, 0.175), v(0.036, 0.040, 0.045)), 0.02)
+    // closed eyes under a heavy brow
+    skin = smin(skin, limb(p, v(-0.075, 1.015, 0.150), v(0.075, 1.015, 0.150), 0.020, 0.020), 0.03)
+    skin = std.f32.min(skin, std.f32.min(fist(p, ha_l, 1.0), fist(p, ha_r, -1.0)))
+    let strands = std.f32.sin(p.x * 95.0 + ns.fbm3(p.x * 9.0, p.y * 3.0, p.z * 9.0, 2u32) * 8.0) * 0.007
+    let beard = smin(egg(p, v(0.0, 0.86, 0.125), v(0.145, 0.13, 0.085)), limb(p, v(0.0, 0.82, 0.16), v(0.02 * k, 0.50, 0.21), 0.100, 0.022), 0.07) + strands
+    beard = smin(beard, limb(p, v(-0.045, 0.930, 0.180), v(-0.125, 0.885, 0.160), 0.026, 0.012), 0.015)
+    beard = smin(beard, limb(p, v(0.045, 0.930, 0.180), v(0.125, 0.885, 0.160), 0.026, 0.012), 0.015)
+    let lean = v(0.05 - 0.05 * k, 1.42, -0.17)
+    let hat = smin(limb(p, v(0.0, 1.03, -0.02), v(0.02, 1.24, -0.07), 0.158, 0.085), limb(p, v(0.02, 1.24, -0.07), lean, 0.085, 0.012), 0.05)
+    let brim = std.f32.max(std.f32.abs(p.y - 1.055 - p.z * 0.12) - 0.022, std.f32.sqrt(p.x * p.x + (p.z + 0.01) * (p.z + 0.01)) - 0.182)
+    hat = smin(hat, brim, 0.02)
+    let belt = std.f32.max(std.f32.abs(p.y - 0.47) - 0.030, coat - 0.014)
+    DwarfParts { coat: coat + folds, skin, beard, hat: hat + folds * 0.7, boot, belt }
+}
+
+impl bloodshot.SdfField for Dwarf {
+    fn dist(f: Dwarf, p: bloodshot.V3) -> f32 {
+        let s = dwarf_parts(f.pose, p)
+        let d = std.f32.min(std.f32.min(s.coat, s.skin), std.f32.min(s.beard, std.f32.min(s.hat, std.f32.min(s.boot, s.belt))))
+        d * 0.72
+    }
+}
+
+/// What each part of him is made of.
+pub fn Dwarf.paint(f: Dwarf, p: bloodshot.V3) -> bloodshot.Paint3D {
+    let s = dwarf_parts(f.pose, p)
+    let d = std.f32.min(std.f32.min(s.coat, s.skin), std.f32.min(s.beard, std.f32.min(s.hat, std.f32.min(s.boot, s.belt))))
+    let tint = if s.beard <= d + 0.0005 { v(0.80, 0.86, 0.90) }
+        else if s.skin <= d + 0.0005 { v(0.52, 0.60, 0.68) }
+        else if s.hat <= d + 0.0005 { v(0.05, 0.36, 0.42) }
+        else if s.belt <= d + 0.0005 { v(0.34, 0.20, 0.10) }
+        else if s.boot <= d + 0.0005 { v(0.10, 0.075, 0.06) }
+        else { v(0.10, 0.19, 0.24) }
+    bloodshot.Paint3D { tint, source: p }
+}
+
+// ---- meshing ------------------------------------------------------------------------------------
+
+pub fn sculpt<F: bloodshot.SdfField + std.Copy + std.Shareable>(f: F, lo: bloodshot.V3, hi: bloodshot.V3, cell: f32) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    sculpt_steep<F>(f, lo, hi, cell, 1.5)?
+}
+
+/// `steep` is the fastest the field may change per metre. The mesher skips whole blocks on the strength of it, so a
+/// number that is too small leaves square holes; one that is too large only costs time.
+pub fn sculpt_steep<F: bloodshot.SdfField + std.Copy + std.Shareable>(f: F, lo: bloodshot.V3, hi: bloodshot.V3, cell: f32, steep: f32) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let grid = bloodshot.SdfGrid {
+        min: lo, max: hi, lipschitz: steep
+        nx: ((hi.x - lo.x) / cell).to_u32() + 1, ny: ((hi.y - lo.y) / cell).to_u32() + 1, nz: ((hi.z - lo.z) / cell).to_u32() + 1
+    }
+    let res = bloodshot.sdf_mesh_field_par<F>(f, grid, 0u32)?
+    move res.mesh
+}
+
+/// White of the eye, iris and pupil, looking down +Z.
+priv fn eyeball(mut g: bloodshot.Geometry3D) -> bloodshot.MeshId fails { bloodshot.Error } {
+    let mesh = bloodshot.Mesh3D.sphere(EYE_R, 4)
+    let paint = Vec.with_capacity<bloodshot.Paint3D>(mesh.positions.len())
+    for p in mesh.positions {
+        let n = p.mul(1.0 / EYE_R)
+        let ring = if n.z > 0.0 { std.f32.sqrt(n.x * n.x + n.y * n.y) } else { 2.0 }
+        let white = v(0.70, 0.62, 0.60).lerp(v(0.55, 0.20, 0.24), world.smooth(0.6, 1.0, ring) * 0.6)
+        let tint = if ring < 0.26 { v(0.004, 0.003, 0.006) } else { v(0.62, 0.10, 0.52).lerp(white, world.smooth(0.50, 0.58, ring)) }
+        paint.push(bloodshot.Paint3D { tint, source: p })
+    }
+    mesh.uvs.clear()
+    for q in paint { mesh.uvs.push(bloodshot.UV3D { u: std.f32.floor(q.tint.x * 1023.0) + q.tint.y * 0.998, v: q.tint.z }) }
+    g.painted_mesh(move mesh, paint.view_of())?
+}
+
+/// Meshes a field and colours every vertex by asking the field what it is.
+priv fn dress(mut g: bloodshot.Geometry3D, move mesh: bloodshot.Mesh3D, tint: bloodshot.V3 -> bloodshot.Paint3D) -> bloodshot.MeshId fails { bloodshot.Error } {
+    let paint = Vec.with_capacity<bloodshot.Paint3D>(mesh.positions.len())
+    // the same colours again where a model file can carry them: ten bits of red and of green in one number, blue in the other
+    mesh.uvs.clear()
+    for p in mesh.positions {
+        let q = tint(p)
+        mesh.uvs.push(bloodshot.UV3D { u: std.f32.floor(world.clamp01(q.tint.x) * 1023.0) + world.clamp01(q.tint.y) * 0.998, v: world.clamp01(q.tint.z) })
+        paint.push(q)
+    }
+    g.painted_mesh(move mesh, paint.view_of())?
+}
+
+pub struct Cast {
+    pub robe: bloodshot.MeshId
+    pub face: bloodshot.MeshId
+    pub hat: bloodshot.MeshId
+    pub beard: bloodshot.MeshId
+    pub brows: bloodshot.MeshId
+    pub sleeve_l: bloodshot.MeshId
+    pub sleeve_r: bloodshot.MeshId
+    pub hand_l: bloodshot.MeshId
+    pub hand_r: bloodshot.MeshId
+    pub eye: bloodshot.MeshId
+    pub staff: bloodshot.MeshId
+    pub crown: bloodshot.MeshId
+    pub orb: bloodshot.MeshId
+    pub dwarfs: Vec<bloodshot.MeshId>
+    pub cloth: bloodshot.Material3D
+    pub sleeve: bloodshot.Material3D
+    pub flesh: bloodshot.Material3D
+    pub wet: bloodshot.Material3D
+    pub crystal: bloodshot.Material3D
+    pub rime: bloodshot.Material3D
+    pub garb: bloodshot.Material3D
+}
+
+pub fn make_dwarfs(mut g: bloodshot.Geometry3D, fine: f32) -> Vec<bloodshot.MeshId> needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let dwarfs: Vec<bloodshot.MeshId> = []
+    for i in 0..3u32 {
+        let d = Dwarf { pose: i }
+        let mesh = sculpt<Dwarf>(d, v(-0.62, -0.20, -0.36), v(0.62, 1.50, 0.46), 0.0075 / fine)?
+        dwarfs.push(dress(mut g, move mesh, { p => d.paint(p) })?)
+    }
+    dwarfs
+}
+
+/// Wool with snow on it.
+pub fn garb_of() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), roughness: 0.74, fuzz_weight: 0.25, fuzz_color: v(0.5, 0.7, 0.8)
+        weather: bloodshot.Weathering {
+            mottle: 0.4, micro_bump: 0.6, scale: 22.0
+            top_amount: 0.60, top_color: v(0.72, 0.80, 0.88), top_roughness: 0.95, top_threshold: 0.66
+            ao_strength: 0.6, ao_radius: 0.07, ao_color: v(0.02, 0.03, 0.04)
+        }
+    }
+}
+
+pub fn make_cast(mut g: bloodshot.Geometry3D, fine: f32) -> Cast needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let cell = 0.0045 / fine
+    let dwarfs = make_dwarfs(mut g, fine)?
+    // a coarse twill, eleven centimetres to the tile
+    let twill = bloodshot.weave_twill(512u32, 512u32, bloodshot.WeaveSpec { warp_count: 64u32, weft_count: 64u32, harness: 4u32, seed: 4u32 })
+    let weave = twill.height.to_slope(6.0, .Repeat).upload_normal16(mut g)?
+    let robe = WizardRobe { seed: 3u32 }
+    let face = WizardFace { seed: 5u32 }
+    let hat = WizardHat { seed: 8u32 }
+    let staff = bloodshot.Mesh3D {}
+    staff.push_tube(v(-1.16, 0.242, 0.055), v(-0.52, 0.690, 0.055), bloodshot.TubeOptions { r0: 0.014, r1: 0.023, segments: 24, cap: true })
+    Cast {
+        robe: dress(mut g, move sculpt<WizardRobe>(robe, v(-0.50, -0.60, -0.42), v(0.50, 0.56, 0.42), 0.0036 / fine)?, { p => robe.paint(p) })?
+        face: dress(mut g, move sculpt<WizardFace>(face, v(-0.17, 0.30, -0.12), v(0.17, 0.72, 0.18), 0.0017 / fine)?, { p => face.paint(p) })?
+        hat: dress(mut g, move sculpt<WizardHat>(hat, v(-0.33, 0.54, -0.15), v(0.18, 1.02, 0.18), 0.0030 / fine)?, { p => hat.paint(p) })?
+        beard: g.add(sculpt<WizardWhiskers>(WizardWhiskers { beard: true }, v(-0.15, -0.26, 0.03), v(0.15, 0.53, 0.39), 0.0024 / fine)?)
+        brows: g.add(sculpt<WizardWhiskers>(WizardWhiskers { beard: false }, v(-0.09, 0.35, 0.09), v(0.09, 0.62, 0.16), 0.0014 / fine)?)
+        sleeve_l: g.add(sculpt<WizardArm>(WizardArm { right: false, hand: false }, v(-0.86, 0.20, -0.18), v(0.04, 0.70, 0.22), cell)?)
+        sleeve_r: g.add(sculpt<WizardArm>(WizardArm { right: true, hand: false }, v(-0.06, 0.16, -0.18), v(0.86, 0.56, 0.22), cell)?)
+        hand_l: g.add(sculpt<WizardArm>(WizardArm { right: false, hand: true }, v(-0.84, 0.42, -0.06), v(-0.60, 0.66, 0.17), 0.0026 / fine)?)
+        hand_r: g.add(sculpt<WizardArm>(WizardArm { right: true, hand: true }, v(0.57, 0.29, -0.06), v(0.81, 0.53, 0.17), 0.0026 / fine)?)
+        eye: eyeball(mut g)?
+        staff: g.add(move staff)
+        crown: g.add(sculpt<ScepterCrown>(ScepterCrown { seed: 1u32 }, v(-0.36, -0.36, -0.30), v(0.36, 0.36, 0.30), 0.0036 / fine)?)
+        orb: g.add(bloodshot.Mesh3D.icosphere(0.104, 4u32))
+        dwarfs: move dwarfs
+        cloth: bloodshot.Material3D {
+            albedo: v(1.0, 1.0, 1.0), roughness: 0.80, diffuse_roughness: 0.6, normal_map: weave, triplanar_scale: 9.0, normal_strength: 0.55, specular_aa: 1.0
+            fuzz_weight: 0.55, fuzz_color: v(0.30, 0.80, 0.86), fuzz_roughness: 0.38
+            weather: bloodshot.Weathering {
+                mottle: 0.30, micro_bump: 0.10, scale: 24.0, ao_strength: 0.75, ao_radius: 0.05, ao_color: v(0.01, 0.05, 0.07)
+                top_amount: 0.30, top_color: v(0.70, 0.80, 0.86), top_roughness: 0.95, top_threshold: 0.80
+            }
+        }
+        sleeve: bloodshot.Material3D {
+            albedo: v(0.022, 0.31, 0.34), roughness: 0.80, diffuse_roughness: 0.6, normal_map: weave, triplanar_scale: 9.0, normal_strength: 0.55, specular_aa: 1.0
+            fuzz_weight: 0.55, fuzz_color: v(0.30, 0.80, 0.86), fuzz_roughness: 0.38
+            weather: bloodshot.Weathering {
+                mottle: 0.30, micro_bump: 0.10, scale: 24.0, ao_strength: 0.75, ao_radius: 0.05, ao_color: v(0.01, 0.05, 0.07)
+                top_amount: 0.30, top_color: v(0.70, 0.80, 0.86), top_roughness: 0.95, top_threshold: 0.80
+            }
+        }
+        flesh: bloodshot.Material3D {
+            albedo: v(1.0, 1.0, 1.0), roughness: 0.46, base_ior: 1.4, subsurface: 1.0, subsurface_radius: v(0.0060, 0.0024, 0.0016), subsurface_random_walk: true
+            clearcoat: 0.22, coat_roughness: 0.28
+            weather: bloodshot.Weathering { mottle: 0.22, micro_bump: 0.35, roughness_breakup: 0.4, scale: 120.0 }
+        }
+        wet: bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 0.30, clearcoat: 1.0, coat_roughness: 0.02, coat_ior: 1.376 }
+        crystal: bloodshot.Material3D {
+            albedo: v(0.45, 0.88, 0.95), roughness: 0.22, base_ior: 1.31, subsurface: 1.0, subsurface_radius: v(0.03, 0.06, 0.08), subsurface_random_walk: true
+            clearcoat: 1.0, coat_roughness: 0.05
+        }
+        rime: bloodshot.Material3D {
+            albedo: v(0.90, 0.95, 0.98), roughness: 0.34, base_ior: 1.31, subsurface: 1.0, subsurface_radius: v(0.010, 0.020, 0.026), subsurface_random_walk: true
+            clearcoat: 0.9, coat_roughness: 0.10, coat_ior: 1.33
+            weather: bloodshot.Weathering { roughness_breakup: 0.6, micro_bump: 0.25, scale: 70.0, ao_strength: 0.6, ao_radius: 0.03, ao_color: v(0.10, 0.28, 0.36) }
+        }
+        garb: garb_of()
+    }
+}
+
+/// How the wizard holds himself at one moment.
+@derive(Copy)
+pub struct WizardPose {
+    pub yaw: f32 = 0.0
+    pub bob: f32 = 0.0
+    pub tilt: f32 = 0.0
+    /// 0 at rest, 1 with the scepter thrust out.
+    pub aim: f32 = 0.0
+    /// How far the head leans toward whoever is looking.
+    pub peer: f32 = 0.0
+    pub glow: f32 = 1.0
+    /// 0 standing, 1 a puddle with a hat in it.
+    pub melt: f32 = 0.0
+    pub look: bloodshot.V3
+}
+
+/// Puts him in the scene, or only works out where he would be, and returns where the stone of the scepter is.
+pub fn Cast.wizard(c: Cast, mut s: bloodshot.Scene3D, pose: WizardPose, shown: bool) -> bloodshot.V3 {
+    let base = bloodshot.Transform3D { origin: wizard_home().add(v(0.0, pose.bob, 0.0)) }.yaw(pose.yaw).rotated_about(v(0.0, 0.0, 1.0), pose.tilt)
+    if pose.melt > 0.0 {
+        // he settles into himself: shorter, broader, and lower
+        let k = 1.0 - 0.90 * pose.melt
+        let wide = (1.0 + 0.55 * pose.melt) * (1.0 - 0.80 * world.smooth(0.55, 1.0, pose.melt))
+        base = bloodshot.Transform3D { origin: base.origin.add(v(0.0, -0.80 * pose.melt - 0.25 * world.smooth(0.6, 1.0, pose.melt), 0.0)), ..base.scaled(wide, k, wide) }
+    }
+    let stone = v(-0.446, 0.742, 0.055)
+    if !shown { return base.compose(swing(v(-0.12, 0.36, 0.0), 0.0 - 0.22 * pose.aim, 0.0 - 0.55 * pose.aim)).point(stone) }
+    s.instance(c.robe, base, c.cloth)
+    // the head turns further than the body
+    let neck = v(0.0, 0.42, 0.0)
+    let nod = bloodshot.Transform3D {}.rotated_about(v(1.0, 0.0, 0.0), 0.16 + 0.22 * pose.peer).rotated_about(v(0.0, 1.0, 0.0), 0.10 * pose.peer)
+    let head = base.compose(bloodshot.Transform3D { origin: neck.sub(nod.vector(neck)), ..nod })
+    s.instance(c.face, head, c.flesh)
+    s.instance(c.hat, head, c.cloth)
+    s.instance(c.brows, head, c.rime)
+    s.instance(c.beard, base, c.rime)
+    // arms swing about the shoulders
+    let left = base.compose(swing(v(-0.12, 0.36, 0.0), 0.0 - 0.22 * pose.aim, 0.0 - 0.55 * pose.aim))
+    let right = base.compose(swing(v(0.10, 0.34, 0.0), 0.35 * pose.aim, 0.25 * pose.aim))
+    s.instance(c.sleeve_l, left, c.sleeve)
+    let palm = bloodshot.Material3D { albedo: v(0.72, 0.64, 0.64), ..c.flesh.clone() }
+    s.instance(c.hand_l, left, palm)
+    s.instance(c.staff, left, c.crystal)
+    s.instance(c.sleeve_r, right, c.sleeve)
+    s.instance(c.hand_r, right, palm)
+    s.instance(c.crown, left.compose(bloodshot.Transform3D.at(stone)), c.crystal)
+    s.instance(c.orb, left.compose(bloodshot.Transform3D.at(stone)), bloodshot.Material3D { emission: v(2.6, 0.42, 2.3).mul(pose.glow), shadow_group: 1u8 })
+    for side in 0..2u64 {
+        let x = if side == 0 { 0.0245f32 } else { -0.0245f32 }
+        let e = head.point(q(SKULL).add(v(x, 0.0095, 0.0665)))
+        s.instance(c.eye, bloodshot.Transform3D.look_at(e, e.sub(pose.look.sub(e)), v(0.0, 1.0, 0.0)), c.wet)
+    }
+    left.point(stone)
+}
+
+/// A rotation about a pivot: first around the vertical, then forward.
+priv fn swing(pivot: bloodshot.V3, turn: f32, lift: f32) -> bloodshot.Transform3D {
+    let r = bloodshot.Transform3D {}.rotated_about(v(0.0, 1.0, 0.0), turn).rotated_about(v(0.0, 0.0, 1.0), lift * 0.5)
+    bloodshot.Transform3D { origin: pivot.sub(r.vector(pivot)), ..r }
+}

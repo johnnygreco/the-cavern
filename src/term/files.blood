@@ -1,0 +1,327 @@
+/// Pictures, films and sounds, fetched a piece at a time by helpers so that the game never waits for them.
+namespace term
+
+@derive(std.Json)
+pub struct Part { x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0, count: u64 = 0, across: u64 = 1, first: u64 = 0, n: u64 = 0 }
+@derive(std.Json)
+pub struct Entry { post: u64 = 0, n: u64 = 0, m: u64 = 0, lights: u64 = 0, sheet: Option<Part> = .None, glow: Option<Part> = .None, cast: Option<Part> = .None }
+
+/// What a helper is asked for, and what it brings back: everything unpacked, so that the game only has to take it.
+pub enum Kind { Colour, Light, Depth, Sheet, Glow, Cast, Hand, Steel }
+pub struct Job { kind: Kind, room: u64 = 0, post: u64 = 0, path: str, eighths: u32 = 8, at: Part = Part {}, m: u64 = 0, lamps: u64 = 0 }
+pub struct Haul { job: Job, n: u64 = 0, dots: Vec<u32> = [], far: Vec<f32> = [], ok: bool = false }
+
+/// Four bytes to the pixel, as the game wants them.
+fn packed(bytes: [u8], n: u64) -> Vec<u32> {
+    let v: Vec<u32> = Vec.with_capacity<u32>(n)
+    let step = if n == 0 { 4 } else { bytes.len() / n }
+    for i in 0..n {
+        let at = i * step
+        if step >= 3 { v.push(bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | 0xff000000) } else { let g = bytes[at].to_u32(); v.push(g | (g << 8) | (g << 16) | 0xff000000) }
+    }
+    v
+}
+
+fn fetch(move job: Job) -> Haul needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(job.path) catch { _ => return Haul { job: move job } }
+    if job.kind is .Depth {
+        let node = pano.Node {}
+        let ok = node.load_depth(bytes, job.m)
+        let far: Vec<f32> = []
+        std.mem.swap(mut far, mut node.depth)
+        return Haul { n: job.m, job: move job, far: move far, ok }
+    }
+    let img = image.jpeg_decode(bytes, image.Caps {}, job.eighths) catch { _ => return Haul { job: move job } }
+    let wide = img.w.to_u64()
+    let high = img.h.to_u64()
+    let px = packed(img.pixels, wide * high)
+    match job.kind {
+        .Colour => Haul { job: move job, n: wide / 3, dots: move px, ok: true }
+        .Light => {
+            // grey atlases, one below the other: the pod's, then whatever flares
+            let l = wide / 3
+            let size = l * l * 6
+            if job.lamps == 0 || px.len() < size * job.lamps { return Haul { job: move job } }
+            let v: Vec<u32> = Vec.with_capacity<u32>(size)
+            for i in 0..size { v.push((px[i] & 255) | (if job.lamps > 1 { (px[size + i] & 255) << 8 } else { 0 })) }
+            Haul { job: move job, n: l, dots: move v, ok: true }
+        }
+        .Sheet | .Glow | .Cast => {
+            // moments laid out in rows; a picture read at half size has everything at half size
+            let q = shrunk(job)
+            let cut = job.kind is .Cast
+            let tiles = if cut { q.count * 2 } else { q.count }
+            if q.count == 0 || px.len() < q.across * q.w * ((tiles + q.across - 1) / q.across) * q.h { return Haul { job: move job } }
+            let v: Vec<u32> = Vec.with_capacity<u32>(q.w * q.h * q.count)
+            for k in 0..q.count {
+                let left = (k % q.across) * q.w
+                let top = (k / q.across) * q.h
+                for y in 0..q.h { for x in 0..q.w { v.push(px[(top + y) * q.across * q.w + left + x]) } }
+            }
+            if cut {
+                // his outlines are as many tiles further on: they go into the last byte, and weaken the colours
+                let half = q.count * q.w * q.h
+                for i in 0..half {
+                    let k = i / (q.w * q.h) + q.count
+                    let y = i % (q.w * q.h) / q.w
+                    let a = px[((k / q.across) * q.h + y) * q.across * q.w + (k % q.across) * q.w + i % q.w] & 255
+                    let c = v[i]
+                    v[i] = if a < 6 { 0u32 } else if a > 248 { c | 0xff000000 } else { (((c & 255) * a) >> 8) | ((((c >> 8) & 255) * a) & 0xff00) | (((((c >> 16) & 255) * a) & 0xff00) << 8) | (a << 24) }
+                }
+            }
+            let n = job.m
+            Haul { job: move job, n, dots: move v, ok: true }
+        }
+        _ => Haul { job: move job, n: high, dots: move px, ok: true }
+    }
+}
+
+fn shrunk(j: Job) -> Part {
+    let f = if j.eighths == 4 { 2u64 } else { 1u64 }
+    Part { x: j.at.x / f, y: j.at.y / f, w: j.at.w / f, h: j.at.h / f, count: j.at.count, across: std.num.max(j.at.across, 1), first: j.at.first }
+}
+
+/// The files of a room, in the order the game asks for its places. Nobody walks about behind the title: three of them are plenty there.
+pub fn wanted(dir: str, book: Vec<Vec<Entry>>, ask: str, fine: bool) -> Vec<Job> {
+    let jobs: Vec<Job> = []
+    let part: Vec<str> = []
+    for p in std.text.split(ask, " ") { part.push(p.clone()) }
+    let room = std.num.parse_u64(part[0]) catch { _ => return jobs }
+    if room >= book.len() || part.len() < 2 { return jobs }
+    let turn: Vec<u64> = []
+    for p in std.text.split(part[1], ",") { turn.push(std.num.parse_u64(p) catch { _ => continue }) }
+    if part.len() > 2 { turn.truncate(3) }
+    for post in turn { for e in book[room] {
+        if e.post != post { continue }
+        let at = "$dir/r$room/${e.post}"
+        // characters are coarse: half of every picture is plenty, unless the terminal can show real pixels
+        let k = if fine || e.n <= 512 { 8u32 } else { 4u32 }
+        jobs.push(Job { kind: .Depth, room, post, path: "$at.dep", m: e.m })
+        jobs.push(Job { kind: .Colour, room, post, path: "$at.jpg", eighths: k })
+        if e.lights > 0 { jobs.push(Job { kind: .Light, room, post, path: "${at}l.jpg", lamps: e.lights }) }
+        if e.sheet is .Some(p) { jobs.push(Job { kind: .Sheet, room, post, path: "${at}s.jpg", eighths: k, at: p.clone() }) }
+        if e.glow is .Some(p) { jobs.push(Job { kind: .Glow, room, post, path: "${at}g.jpg", at: p.clone() }) }
+        // straight after the first place, whoever stands in the room
+        if post == turn[0] { for c in book[room] { if c.cast is .Some(p) {
+            let k = if fine { 8u32 } else { 4u32 }
+            jobs.push(Job { kind: .Cast, room, post: c.post, path: "$dir/r$room/${c.post}c.jpg", eighths: k, at: p.clone(), m: p.n * k.to_u64() / 8 })
+        } } }
+    } }
+    jobs
+}
+
+/// Hands what a helper brought to the game.
+pub fn deliver(mut a: app.App, move h: Haul) {
+    if !h.ok { return }
+    let Haul { job, n, dots, far, .. } = move h
+    if job.kind is .Hand { a.hand.load(n, dots); return }
+    if job.kind is .Steel { a.steel.load(n, dots); return }
+    let kind: u64 = match job.kind { .Colour => 0, .Light => 1, .Depth => 2, .Sheet => 3, .Cast => 5, _ => 4 }
+    let q = shrunk(job)
+    a.hand_over(app.Parcel { room: job.room, post: job.post, kind, dots: move dots, far: move far }, n, [q.x, q.y, q.w, q.h, q.count, q.first])
+}
+
+// ---- sound --------------------------------------------------------------------------------------
+
+/// Writes sound as a file any player can open: one row of samples, or one for either ear.
+fn wav(path: str, ears: Vec<Vec<f32>>, rate: u32) needs { std.sys.Fs } {
+    let n = ears[0].len()
+    let c = ears.len()
+    let b = std.bytes.Bytes.with_capacity(n * c * 2 + 44)
+    b.push_str("RIFF")
+    b.push_u32_le((n * c * 2 + 36).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(c.to_u16())
+    b.push_u32_le(rate)
+    b.push_u32_le(rate * c.to_u32() * 2)
+    b.push_u16_le((c * 2).to_u16())
+    b.push_u16_le(16)
+    b.push_str("data")
+    b.push_u32_le((n * c * 2).to_u32())
+    for i in 0..n { for e in 0..c { let s = (std.f32.clamp(ears[e][i], -1.0, 1.0) * 32000.0).to_i32(); b.push_u16_le((s & 0xffff).to_u16()) } }
+    std.sys.Fs.write_atomic(path, b.view_of()) catch { _ => {} }
+}
+fn made(which: u64) -> Vec<f32> {
+    let none: Vec<f32> = []
+    let v = Vec.filled<f32>(sound.make(which, mut none), 0.0)
+    let _ = sound.make(which, mut v)
+    v
+}
+fn record(move path: str, which: u64) -> str needs { std.sys.Fs } { wav(path, [made(which)], 44100); path }
+
+/// A length of music: which piece, whose, from where and for how long, how gently it begins and ends, and when it is to be heard.
+struct Strip { path: str, name: str, real: bool, from: f32, long: f32, up: f32, down: f32, at: f32 }
+
+/// Players can only play a file from its beginning, so what is wanted is written out anew each time. It takes a tenth of a second.
+fn cut_strip(move s: Strip) -> Strip needs { std.sys.Fs } {
+    let ears: Vec<Vec<f32>> = []
+    let rate: f32 = 44100.0
+    let piece: Option<u64> = .None
+    for i in 0..sound.PIECES.len() { if sound.PIECES[i] == s.name { piece = .Some(i) } }
+    if piece is .Some(k) {
+        rate = sound.SLOW
+        for part in (if s.real { 1u64 } else { 0u64 })..(if s.real { 3u64 } else { 1u64 }) {
+            let which = sound.SCORE + k * 3 + part
+            let v = Vec.filled<f32>(sound.score_long(which), 0.0)
+            sound.score(which, mut v, false)
+            ears.push(move v)
+        }
+    } else { ears.push(made(sound.TUNE + (if s.name == "bright" { 2u64 } else { 0u64 }) + (if s.real { 1u64 } else { 0u64 }))) }
+    let all = ears[0].len()
+    let a = std.num.min((s.from * rate).to_u64(), all)
+    let b = std.num.min(a + (s.long * rate).to_u64(), all)
+    s.long = (b - a).to_f32() / rate
+    let cut: Vec<Vec<f32>> = []
+    for e in ears {
+        let v: Vec<f32> = []
+        for i in a..b { v.push(e[i] * std.f32.min(std.f32.min((i - a).to_f32() / (rate * std.f32.max(s.up, 0.001)), (b - i).to_f32() / (rate * std.f32.max(s.down, 0.001))), 1.0)) }
+        cut.push(move v)
+    }
+    if b > a { wav(s.path, cut, rate.to_u32()) }
+    s
+}
+
+/// A player that is playing, and when it will have finished.
+@derive(Copy)
+struct Player { pid: u32, until: f32 }
+
+/// One helper at a time makes sounds; players are left to finish on their own, but for those that play music.
+pub struct Speaker {
+    /// The program that plays files, or nothing.
+    pub player: str = ""
+    pub dir: str = ""
+    ready: Vec<str> = []
+    asked: Vec<(str, u64, bool)> = []
+    busy: Vec<std.sys.Thread<str>> = []
+    /// Whether the one being made is wanted at once.
+    now: bool = false
+    clock: f32 = 0.0
+    // the music: what it is, whose, and when its beginning was or would have been
+    name: str = ""
+    real: bool = false
+    began: f32 = 0.0
+    turn: u64 = 0
+    cutting: Vec<std.sys.Thread<Strip>> = []
+    strips: Vec<Strip> = []
+    band: Vec<Player> = []
+    leaving: Vec<(u32, f32)> = []
+}
+
+pub fn Speaker.open(mut s: Speaker, dir: str, own: str) needs { std.sys.Fs } {
+    for p in [own.clone(), "/usr/bin/afplay", "/usr/bin/pw-play", "/usr/bin/paplay", "/usr/bin/aplay"] {
+        if p == "" { continue }
+        // a bare name is looked for where programs are
+        if (p == own && !p.contains("/")) || (std.sys.Fs.exists(p) catch { _ => false }) { s.player = p.clone(); s.dir = dir.clone(); return }
+    }
+}
+
+/// Plays sound number `which`, making it first if this is the first time.
+pub fn Speaker.play(mut s: Speaker, which: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    if s.player == "" { return }
+    let path = "${s.dir}/$which.wav"
+    for r in s.ready { if r == path { let _ = s.start(path); return } }
+    if s.asked.len() < 8 { s.asked.push((path, which, true)) }
+}
+/// Has it made by the time it is wanted.
+pub fn Speaker.soon(mut s: Speaker, which: u64) {
+    if s.player == "" { return }
+    let path = "${s.dir}/$which.wav"
+    for r in s.ready { if r == path { return } }
+    for a in s.asked { if a.0 == path { return } }
+    s.asked.push((path, which, false))
+}
+
+fn Speaker.start(s: Speaker, path: str) -> u32 needs { std.sys.Process } {
+    let cmd = std.sys.command(s.player)
+    std.sys.arg(mut cmd, path)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) catch { _ => return 0 }
+    match move child.detach() { .Ok(pid) => pid, .Err(e) => { let d = move e; let _ = move d.child.abort(); 0u32 } }
+}
+
+/// How long a strip takes to be written, and how long a player takes to make itself heard.
+const AHEAD: f32 = 0.55
+const LATE: f32 = 0.12
+
+fn Speaker.strip(mut s: Speaker, name: str, real: bool, from: f32, long: f32, up: f32, down: f32, at: f32) needs { std.sys.Threads, std.sys.Fs } {
+    s.turn += 1
+    let one = Strip { path: "${s.dir}/music${s.turn % 8}.wav", name: name.clone(), real, from: std.f32.max(from, 0.0), long, up, down, at }
+    let started = std.sys.Thread.spawn(move one) { move one => cut_strip(move one) }
+    match move started { .Ok(t) => s.cutting.push(move t), .Err(e) => { let _ = e } }
+}
+
+/// The music for this moment, as the one view or the other has it. `film` is how far the film has got that the opening is written to.
+pub fn Speaker.tune(mut s: Speaker, name: str, real: bool, film: f32) needs { std.sys.Fs, std.sys.Threads } {
+    if s.player == "" { return }
+    if name == s.name && (name == "" || real == s.real) {
+        // round again, one end over the other
+        if name != "" && name != "opening" && s.clock > s.began + sound.round_of(name) - 1.5 { s.began += sound.round_of(name); s.strip(name, real, 0.0, 999.0, 0.0, 0.0, s.began) }
+        return
+    }
+    // what is still being made is for another moment
+    if s.cutting.len() > 0 { return }
+    s.strips.clear()
+    let at = s.clock + AHEAD
+    if s.name != "" && s.band.len() > 0 {
+        let where = at - s.began + (if at < s.began { sound.round_of(s.name) } else { 0.0 })
+        s.strip(s.name.clone(), s.real, where, 1.8, 0.04, 1.7, at)
+        for p in s.band { s.leaving.push((p.pid, std.f32.min(at + 0.05, p.until))) }
+        s.band.clear()
+    }
+    if name != "" {
+        let from = if name == s.name { at - s.began } else if name == "opening" { film + AHEAD } else { 0.0 }
+        if from < 0.0 { from += sound.round_of(name) }
+        s.strip(name, real, from, 999.0, if from > 0.0 { 0.6 } else { 0.0 }, 0.0, at)
+        s.began = at - from
+    }
+    s.name = name.clone()
+    s.real = real
+}
+
+pub fn Speaker.step(mut s: Speaker, now: f32) needs { std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    s.clock = now
+    let i: u64 = 0
+    while i < s.cutting.len() {
+        if !s.cutting[i].is_finished() { i += 1; continue }
+        let t = s.cutting.remove(i) catch { _ => break }
+        s.strips.push(move t.join())
+    }
+    i = 0
+    while i < s.strips.len() {
+        if s.strips[i].at - LATE > now { i += 1; continue }
+        let p = s.strips.remove(i) catch { _ => break }
+        if p.long <= 0.0 { continue }
+        let pid = s.start(p.path)
+        if pid != 0 { s.band.push(Player { pid, until: now + p.long }) }
+    }
+    i = 0
+    while i < s.leaving.len() {
+        if s.leaving[i].1 > now { i += 1; continue }
+        let p = s.leaving.remove(i) catch { _ => break }
+        std.sys.Process.kill(p.0.to_u64(), 15) catch { _ => {} }
+    }
+    i = 0
+    while i < s.band.len() { if s.band[i].until < now { let _ = s.band.remove(i) catch { _ => break } } else { i += 1 } }
+    if s.busy.len() > 0 {
+        if !s.busy[0].is_finished() { return }
+        let t = s.busy.remove(0) catch { _ => return }
+        let path = move t.join()
+        if s.now { let _ = s.start(path) }
+        s.ready.push(path)
+    }
+    if s.asked.len() > 0 {
+        let (path, which, soon) = s.asked.remove(0) catch { _ => return }
+        s.now = soon
+        let started = std.sys.Thread.spawn((path, which)) { move a => record(a.0.clone(), a.1) }
+        match move started { .Ok(t) => s.busy.push(move t), .Err(e) => { let _ = e } }
+    }
+}
+
+pub fn Speaker.close(move s: Speaker) needs { std.sys.Process } {
+    let Speaker { busy, cutting, band, leaving, .. } = move s
+    std.Vec.drain_with(move busy) { move t => { let _ = move t.join() } }
+    std.Vec.drain_with(move cutting) { move t => { let _ = move t.join() } }
+    for p in band { std.sys.Process.kill(p.pid.to_u64(), 15) catch { _ => {} } }
+    for p in leaving { std.sys.Process.kill(p.0.to_u64(), 15) catch { _ => {} } }
+}

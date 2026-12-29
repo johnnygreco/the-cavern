@@ -1,0 +1,115 @@
+/// A terminal's worth of coloured characters, and the shortest way from the last one to the next.
+namespace term
+
+/// No colour of its own: the terminal's background, or the picture underneath.
+pub const BARE: u32 = 0xff000000
+
+pub enum Depth { Full, Few, Sixteen }
+
+pub struct Sheet {
+    pub cols: u64 = 0
+    pub rows: u64 = 0
+    ch: Vec<u32> = []
+    fg: Vec<u32> = []
+    bg: Vec<u32> = []
+    was_ch: Vec<u32> = []
+    was_fg: Vec<u32> = []
+    was_bg: Vec<u32> = []
+}
+
+pub fn Sheet.size(mut s: Sheet, cols: u64, rows: u64) {
+    s.cols = cols
+    s.rows = rows
+    let n = cols * rows
+    s.ch = Vec.filled<u32>(n, 0x20)
+    s.fg = Vec.filled<u32>(n, 0xffffff)
+    s.bg = Vec.filled<u32>(n, BARE)
+    s.was_ch = Vec.filled<u32>(n, 0)
+    s.was_fg = Vec.filled<u32>(n, 0)
+    s.was_bg = Vec.filled<u32>(n, 0)
+}
+
+pub fn Sheet.blank(mut s: Sheet) { for i in 0..s.ch.len() { s.ch[i] = 0x20; s.fg[i] = 0xffffff; s.bg[i] = BARE } }
+
+pub fn Sheet.put(mut s: Sheet, col: u64, row: u64, ch: u32, fg: u32, bg: u32) {
+    if col >= s.cols || row >= s.rows { return }
+    let i = row * s.cols + col
+    s.ch[i] = ch
+    s.fg[i] = fg
+    s.bg[i] = bg
+}
+
+/// Writes words over a picture: the letters are new, what is behind them is only dimmed.
+pub fn Sheet.over(mut s: Sheet, col: u64, row: u64, text: str, fg: u32) {
+    let x = col
+    for c in std.text.chars(text) {
+        if x < s.cols && row < s.rows {
+            let i = row * s.cols + x
+            let back = if s.bg[i] == BARE { BARE } else if s.ch[i] == 0x20 { s.bg[i] } else { half(s.fg[i], s.bg[i]) }
+            let v: u32 = c
+            s.ch[i] = v
+            s.fg[i] = fg
+            s.bg[i] = if back == BARE { BARE } else { dim(back) }
+        }
+        x += 1
+    }
+}
+
+@inline
+fn half(a: u32, b: u32) -> u32 { ((a >> 1) & 0x7f7f7f) + ((b >> 1) & 0x7f7f7f) }
+@inline
+fn dim(a: u32) -> u32 { ((a >> 1) & 0x7f7f7f) }
+
+fn push_colour(mut out: std.bytes.Bytes, c: u32, back: bool, depth: Depth) {
+    let r = (c >> 16) & 255
+    let g = (c >> 8) & 255
+    let b = c & 255
+    match depth {
+        .Full => out.push_str(if back { "48;2;$r;$g;$b" } else { "38;2;$r;$g;$b" })
+        .Few => {
+            // the six by six by six cube
+            let k = 16 + 36 * step(r) + 6 * step(g) + step(b)
+            out.push_str(if back { "48;5;$k" } else { "38;5;$k" })
+        }
+        .Sixteen => {
+            let bright = std.num.max(std.num.max(r, g), b)
+            let bit: u32 = if bright > 60 { (if r * 2 > bright { 1u32 } else { 0u32 }) + (if g * 2 > bright { 2u32 } else { 0u32 }) + (if b * 2 > bright { 4u32 } else { 0u32 }) } else { 0u32 }
+            let k = bit + (if bright > 170 { 60u32 } else { 0u32 }) + (if back { 40u32 } else { 30u32 })
+            out.push_str("$k")
+        }
+    }
+}
+fn step(v: u32) -> u32 { if v < 48 { 0 } else if v < 115 { 1 } else { (v - 35) / 40 } }
+
+/// Everything that changed, as escape codes.
+pub fn Sheet.changes(mut s: Sheet, mut out: std.bytes.Bytes, depth: Depth) {
+    let fg: u32 = 0xfe000000
+    let bg: u32 = 0xfe000000
+    let pen_at: u64 = 0xffffffff
+    for i in 0..s.ch.len() {
+        if s.ch[i] == s.was_ch[i] && s.bg[i] == s.was_bg[i] && (s.fg[i] == s.was_fg[i] || s.ch[i] == 0x20) { continue }
+        s.was_ch[i] = s.ch[i]
+        s.was_fg[i] = s.fg[i]
+        s.was_bg[i] = s.bg[i]
+        let col = i % s.cols
+        if pen_at != i || col == 0 { out.push_str("\u{1b}[${i / s.cols + 1};${col + 1}H") }
+        let new_bg = s.bg[i] != bg
+        let new_fg = s.fg[i] != fg && s.ch[i] != 0x20
+        if new_bg || new_fg {
+            out.push_str("\u{1b}[")
+            if new_bg {
+                bg = s.bg[i]
+                if bg == BARE { out.push_str("49") } else { push_colour(mut out, bg, true, depth) }
+                if new_fg { out.push_str(";") }
+            }
+            if new_fg { fg = s.fg[i]; push_colour(mut out, fg, false, depth) }
+            out.push_str("m")
+        }
+        let _ = out.push_scalar(s.ch[i])
+        pen_at = i + 1
+    }
+    if pen_at != 0xffffffff { out.push_str("\u{1b}[0m") }
+}
+
+/// After something else has written on the terminal.
+pub fn Sheet.forget(mut s: Sheet) { for i in 0..s.was_ch.len() { s.was_ch[i] = 0; s.was_bg[i] = 0xfd000000 } }

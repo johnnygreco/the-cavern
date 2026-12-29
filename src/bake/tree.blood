@@ -1,0 +1,240 @@
+/// A room full of triangles, sorted so that a ray meets few of them.
+namespace bake
+
+pub struct Mesh { pub pos: Vec<f32> = [], pub nrm: Vec<f32> = [], pub idx: Vec<u32> = [], pub skin: Vec<u8> = [] }
+
+pub struct Tree {
+    /// Twelve numbers for every fork: the boxes of its two halves; and what each half is. The top bit marks a leaf, which
+    /// is a first triangle and how many.
+    box: Vec<f32> = []
+    kid: Vec<u32> = []
+    /// Nine numbers for every triangle, corner and two edges, in the order of the leaves; and which one it was.
+    tri: Vec<f32> = []
+    id: Vec<u32> = []
+}
+
+@derive(Copy)
+pub struct Hit { pub t: f32, pub tri: u32, pub back: bool }
+pub const MISS: u32 = 0xffffffff
+const LEAF: u32 = 0x80000000
+
+@derive(Copy)
+struct Box { lx: f32, ly: f32, lz: f32, hx: f32, hy: f32, hz: f32 }
+const EMPTY: Box = Box { lx: 1.0e30, ly: 1.0e30, lz: 1.0e30, hx: -1.0e30, hy: -1.0e30, hz: -1.0e30 }
+@inline
+fn Box.with(a: Box, b: Box) -> Box {
+    Box { lx: std.f32.min(a.lx, b.lx), ly: std.f32.min(a.ly, b.ly), lz: std.f32.min(a.lz, b.lz), hx: std.f32.max(a.hx, b.hx), hy: std.f32.max(a.hy, b.hy), hz: std.f32.max(a.hz, b.hz) }
+}
+fn Box.area(a: Box) -> f32 {
+    if a.hx < a.lx { return 0.0 }
+    let x = a.hx - a.lx
+    let y = a.hy - a.ly
+    let z = a.hz - a.lz
+    x * y + y * z + z * x
+}
+
+const BINS: u64 = 16
+
+pub fn plant(m: Mesh) -> Tree {
+    let n = m.idx.len() / 3
+    let boxes: Vec<Box> = Vec.with_capacity<Box>(n)
+    let order: Vec<u32> = Vec.with_capacity<u32>(n)
+    for i in 0..n {
+        let b = EMPTY
+        for k in 0..3u64 {
+            let v = m.idx[i * 3 + k].to_u64() * 3
+            let x = m.pos[v]
+            let y = m.pos[v + 1]
+            let z = m.pos[v + 2]
+            b = b.with(Box { lx: x, ly: y, lz: z, hx: x, hy: y, hz: z })
+        }
+        boxes.push(b)
+        order.push(i.to_u32())
+    }
+    let t = Tree {}
+    // forks still to be split: which half of which fork they hang on, and the triangles under them
+    let todo: Vec<(u32, u64, u64)> = []
+    todo.push((MISS, 0, n))
+    while todo.len() > 0 {
+        let (up, from, to) = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let whole = EMPTY
+        let mid = EMPTY
+        for i in from..to {
+            let b = boxes[order[i].to_u64()]
+            whole = whole.with(b)
+            let c = Box { lx: b.lx + b.hx, ly: b.ly + b.hy, lz: b.lz + b.hz, hx: b.lx + b.hx, hy: b.ly + b.hy, hz: b.lz + b.hz }
+            mid = mid.with(c)
+        }
+        if up != MISS {
+            let at = (up >> 1).to_u64() * 12 + (up & 1).to_u64() * 6
+            t.box[at] = whole.lx
+            t.box[at + 1] = whole.ly
+            t.box[at + 2] = whole.lz
+            t.box[at + 3] = whole.hx
+            t.box[at + 4] = whole.hy
+            t.box[at + 5] = whole.hz
+        }
+        let count = to - from
+        let cut = from
+        if count > 3 {
+            // the best of sixteen places on each axis
+            let best = whole.area() * count.to_f32() * 0.999
+            let axis: u64 = 3
+            let place: u64 = 0
+            for k in 0..3u64 {
+                let lo = if k == 0 { mid.lx } else if k == 1 { mid.ly } else { mid.lz }
+                let hi = if k == 0 { mid.hx } else if k == 1 { mid.hy } else { mid.hz }
+                if hi - lo < 1.0e-6 { continue }
+                let scale = BINS.to_f32() * 0.9999 / (hi - lo)
+                let bin: [Box; 16] = [EMPTY; 16]
+                let many: [u64; 16] = [0; 16]
+                for i in from..to {
+                    let b = boxes[order[i].to_u64()]
+                    let c = if k == 0 { b.lx + b.hx } else if k == 1 { b.ly + b.hy } else { b.lz + b.hz }
+                    let q = ((c - lo) * scale).to_u64()
+                    bin[q] = bin[q].with(b)
+                    many[q] += 1
+                }
+                let right: [f32; 16] = [0.0; 16]
+                let acc = EMPTY
+                let c: u64 = 0
+                for j in 0..BINS - 1 {
+                    let q = BINS - 1 - j
+                    acc = acc.with(bin[q])
+                    c += many[q]
+                    right[q - 1] = acc.area() * c.to_f32()
+                }
+                acc = EMPTY
+                c = 0
+                for q in 0..BINS - 1 {
+                    acc = acc.with(bin[q])
+                    c += many[q]
+                    let cost = acc.area() * c.to_f32() + right[q] + whole.area() * 1.2
+                    if c > 0 && c < count && cost < best { best = cost; axis = k; place = q }
+                }
+            }
+            if axis < 3 {
+                let lo = if axis == 0 { mid.lx } else if axis == 1 { mid.ly } else { mid.lz }
+                let hi = if axis == 0 { mid.hx } else if axis == 1 { mid.hy } else { mid.hz }
+                let scale = BINS.to_f32() * 0.9999 / (hi - lo)
+                let i = from
+                let j = to
+                while i < j {
+                    let b = boxes[order[i].to_u64()]
+                    let c = if axis == 0 { b.lx + b.hx } else if axis == 1 { b.ly + b.hy } else { b.lz + b.hz }
+                    if ((c - lo) * scale).to_u64() <= place { i += 1 } else { j -= 1; let q = order[i]; order[i] = order[j]; order[j] = q }
+                }
+                cut = i
+            }
+            if (cut == from || cut == to) && count > 60 { cut = from + count / 2 }
+        }
+        if cut == from || cut == to {
+            // a leaf: its triangles go where they will be read, one after another
+            let first = t.id.len()
+            for i in from..to {
+                let id = order[i]
+                t.id.push(id)
+                let a = m.idx[id.to_u64() * 3].to_u64() * 3
+                let b = m.idx[id.to_u64() * 3 + 1].to_u64() * 3
+                let c = m.idx[id.to_u64() * 3 + 2].to_u64() * 3
+                for k in 0..3u64 { t.tri.push(m.pos[a + k]) }
+                for k in 0..3u64 { t.tri.push(m.pos[b + k] - m.pos[a + k]) }
+                for k in 0..3u64 { t.tri.push(m.pos[c + k] - m.pos[a + k]) }
+            }
+            if up == MISS { for _ in 0..12u64 { t.box.push(0.0) }; t.kid.push(LEAF | (first.to_u32() << 6) | (to - from).to_u32()); t.kid.push(LEAF); t.box[0] = whole.lx; t.box[1] = whole.ly; t.box[2] = whole.lz; t.box[3] = whole.hx; t.box[4] = whole.hy; t.box[5] = whole.hz } else { t.kid[up.to_u64()] = LEAF | (first.to_u32() << 6) | (to - from).to_u32() }
+            continue
+        }
+        let me = (t.kid.len() / 2).to_u32()
+        for _ in 0..12u64 { t.box.push(0.0) }
+        t.kid.push(LEAF)
+        t.kid.push(LEAF)
+        if up != MISS { t.kid[up.to_u64()] = me }
+        todo.push((me * 2, from, cut))
+        todo.push((me * 2 + 1, cut, to))
+    }
+    t
+}
+
+/// The first thing a ray meets before `far`. `any` is content with whatever is in the way.
+@overflow(wrap)
+pub fn Tree.cast(t: Tree, at: world.P3, d: world.P3, far: f32, any: bool) -> Hit {
+    let box: [f32] = t.box
+    let kid: [u32] = t.kid
+    let tri: [f32] = t.tri
+    let ix = 1.0 / (if std.f32.abs(d.x) < 1.0e-9 { 1.0e-9f32 } else { d.x })
+    let iy = 1.0 / (if std.f32.abs(d.y) < 1.0e-9 { 1.0e-9f32 } else { d.y })
+    let iz = 1.0 / (if std.f32.abs(d.z) < 1.0e-9 { 1.0e-9f32 } else { d.z })
+    let best = Hit { t: far, tri: MISS, back: false }
+    let stack: [u32; 96] = [0; 96]
+    let deep: u64 = 0
+    let node: u32 = 0
+    while true {
+        if node & LEAF != 0 {
+            let first = ((node & 0x7fffffff) >> 6).to_u64()
+            for i in first..first + (node & 63).to_u64() {
+                let q = tri[i * 9..i * 9 + 9]
+                let px = d.y * q[8] - d.z * q[7]
+                let py = d.z * q[6] - d.x * q[8]
+                let pz = d.x * q[7] - d.y * q[6]
+                let det = q[3] * px + q[4] * py + q[5] * pz
+                if std.f32.abs(det) < 1.0e-12 { continue }
+                let inv = 1.0 / det
+                let sx = at.x - q[0]
+                let sy = at.y - q[1]
+                let sz = at.z - q[2]
+                let u = (sx * px + sy * py + sz * pz) * inv
+                if u < 0.0 || u > 1.0 { continue }
+                let rx = sy * q[5] - sz * q[4]
+                let ry = sz * q[3] - sx * q[5]
+                let rz = sx * q[4] - sy * q[3]
+                let v = (d.x * rx + d.y * ry + d.z * rz) * inv
+                if v < 0.0 || u + v > 1.0 { continue }
+                let k = (q[6] * rx + q[7] * ry + q[8] * rz) * inv
+                if k > 0.0 && k < best.t { best = Hit { t: k, tri: i.to_u32(), back: det < 0.0 }; if any { return best } }
+            }
+        } else {
+            let n = node.to_u64()
+            let b = box[n * 12..n * 12 + 12]
+            let ax = (b[0] - at.x) * ix
+            let bx = (b[3] - at.x) * ix
+            let ay = (b[1] - at.y) * iy
+            let by = (b[4] - at.y) * iy
+            let az = (b[2] - at.z) * iz
+            let bz = (b[5] - at.z) * iz
+            let n0 = std.f32.max(std.f32.max(std.f32.min(ax, bx), std.f32.min(ay, by)), std.f32.max(std.f32.min(az, bz), 0.0))
+            let f0 = std.f32.min(std.f32.min(std.f32.max(ax, bx), std.f32.max(ay, by)), std.f32.min(std.f32.max(az, bz), best.t))
+            let cx = (b[6] - at.x) * ix
+            let dx = (b[9] - at.x) * ix
+            let cy = (b[7] - at.y) * iy
+            let dy = (b[10] - at.y) * iy
+            let cz = (b[8] - at.z) * iz
+            let dz = (b[11] - at.z) * iz
+            let n1 = std.f32.max(std.f32.max(std.f32.min(cx, dx), std.f32.min(cy, dy)), std.f32.max(std.f32.min(cz, dz), 0.0))
+            let f1 = std.f32.min(std.f32.min(std.f32.max(cx, dx), std.f32.max(cy, dy)), std.f32.min(std.f32.max(cz, dz), best.t))
+            let one = n0 <= f0 * 1.00001
+            let two = n1 <= f1 * 1.00001
+            if one && two {
+                let swap = n1 < n0
+                stack[deep] = kid[n * 2 + (if swap { 0u64 } else { 1u64 })]
+                deep += 1
+                node = kid[n * 2 + (if swap { 1u64 } else { 0u64 })]
+                continue
+            }
+            if one { node = kid[n * 2]; continue }
+            if two { node = kid[n * 2 + 1]; continue }
+        }
+        if deep == 0 { return best }
+        deep -= 1
+        node = stack[deep]
+    }
+    best
+}
+
+/// Which way a triangle faces, and which of the mesh's it is.
+pub fn Tree.facing(t: Tree, i: u32) -> world.P3 {
+    let q = t.tri[i.to_u64() * 9..i.to_u64() * 9 + 9]
+    let n = world.p3(q[4] * q[8] - q[5] * q[7], q[5] * q[6] - q[3] * q[8], q[3] * q[7] - q[4] * q[6])
+    n.mul(1.0 / std.f32.max(n.length(), 1.0e-20))
+}
+pub fn Tree.which(t: Tree, i: u32) -> u64 { t.id[i.to_u64()].to_u64() }

@@ -1,0 +1,135 @@
+/// Night over the valley: stars, a veil of aurora, the ranges, and far below the hearths that are still lit.
+namespace bloodshot.evil
+
+/// `from_home` looks up at the mountain; otherwise we stand on it and look down. `lit` is how many hearths burn.
+@derive(Copy)
+pub struct Night { pub from_home: bool, pub lit: f32 }
+
+const SKY_W: u32 = 4096
+const SKY_H: u32 = 2048
+
+priv fn ridge(az: f32, seed: u32, rough: f32) -> f32 {
+    let n = bloodshot.Noise { seed }
+    // wraps: sample on a circle
+    let x = std.f32.cos(az) * rough
+    let z = std.f32.sin(az) * rough
+    n.fbm3(x, 0.7, z, 6u32)
+}
+
+/// Height of the rock as seen from the village: sharp crests between hollows.
+priv fn crag(n: bloodshot.Noise, a: f32, el: f32) -> f32 {
+    let warp = n.fbm2(a * 5.0, el * 5.0 + 9.0, 3u32) * 0.10
+    let x = a + warp
+    let y = el * 0.62
+    let one = 1.0 - std.f32.abs(n.fbm2(x * 9.0 + y * 4.0, y * 9.0, 2u32)) * 2.0
+    let two = 1.0 - std.f32.abs(n.fbm2(x * 23.0 - y * 9.0, y * 23.0 + 4.0, 2u32)) * 2.0
+    one * 0.10 + two * 0.036 + n.fbm2(x * 60.0, y * 60.0, 3u32) * 0.012
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for Night {
+    fn eval(k: Night, x: u32, y: u32) -> bloodshot.Rgba2D {
+        // the dome's own mapping: u = 0.5 - atan2(x, z) / tau
+        let phi = (0.5 - (x.to_f32() + 0.5) / SKY_W.to_f32()) * std.f32.TAU
+        let th = (y.to_f32() + 0.5) / SKY_H.to_f32() * std.f32.PI
+        let d = v(std.f32.sin(phi) * std.f32.sin(th), std.f32.cos(th), std.f32.cos(phi) * std.f32.sin(th))
+        let az = std.f32.atan2(d.x, 0.0 - d.z)
+        let el = std.f32.asin(std.f32.clamp(d.y, -1.0, 1.0))
+        let n = bloodshot.Noise { seed: 4u32 }
+        let c = v(0.0045, 0.0110, 0.0210).lerp(v(0.0110, 0.0330, 0.0450), world.smooth(0.7, -0.05, el))
+        if el > -0.02 {
+            // stars
+            let gx = az * 95.0 * std.f32.cos(el)
+            let gy = el * 95.0
+            let cx = std.f32.floor(gx)
+            let cy = std.f32.floor(gy)
+            let h = n.hash2(cx.to_i32(), cy.to_i32())
+            if h > 0.86 {
+                let sx = 0.2 + 0.6 * n.hash2(cx.to_i32() + 91, cy.to_i32())
+                let sy = 0.2 + 0.6 * n.hash2(cx.to_i32(), cy.to_i32() + 57)
+                let r = std.f32.sqrt((gx - cx - sx) * (gx - cx - sx) + (gy - cy - sy) * (gy - cy - sy))
+                let b = std.f32.pow((h - 0.86) / 0.14, 5.0) * 1.8 + 0.12
+                c = c.add(v(0.80, 0.92, 1.0).mul(b * world.smooth(0.13, 0.02, r)))
+            }
+            // aurora: curtains with a sharp lower edge
+            let wave = 0.34 + 0.16 * std.f32.sin(az * 2.0 + 1.1) + 0.10 * ridge(az, 21u32, 2.4)
+            let band = world.smooth(wave - 0.015, wave + 0.035, el) * world.smooth(wave + 0.42, wave + 0.03, el)
+            let rays = 0.55 + 0.45 * n.fbm3(std.f32.cos(az) * 26.0, el * 0.8, std.f32.sin(az) * 26.0, 3u32)
+            c = c.add(v(0.012, 0.150, 0.135).lerp(v(0.110, 0.020, 0.120), world.smooth(wave + 0.05, wave + 0.36, el)).mul(band * rays * 1.15))
+        }
+        // two far ranges
+        for i in 0..2u32 {
+            let f = i.to_f32()
+            let top = 0.105 - f * 0.055 + (0.085 - f * 0.02) * ridge(az, 40u32 + i, 3.0 + f * 1.6)
+            if el < top {
+                let snow = world.smooth(0.0, 0.05, top - el) * 0.4 + 0.6 * std.f32.abs(n.fbm3(std.f32.cos(az) * 22.0, el * 30.0, std.f32.sin(az) * 22.0, 4u32))
+                c = v(0.0090, 0.0240, 0.0370).mul(1.0 - 0.35 * f).lerp(v(0.030, 0.062, 0.085), snow * 0.55)
+            }
+        }
+        if k.from_home {
+            // the mountain of ice fills the window
+            let a = az + 0.31
+            let peak = 0.104 - std.f32.abs(a) * (if a > 0.0 { 0.50f32 } else { 0.38f32 }) + 0.016 * n.fbm2(a * 22.0, 2.0, 5u32) - 0.020 * world.smooth(0.030, 0.0, std.f32.abs(a - 0.055))
+            if el < peak {
+                // lit from the right: each face is as bright as it turns that way
+                let q = a * 4.4
+                let w = el * 4.4
+                let slope = (crag(n, q + 0.004, w) - crag(n, q, w)) * 40.0
+                let lit = world.clamp01(0.46 - slope) * world.smooth(-0.01, 0.03, el)
+                let bare = world.smooth(0.05, 0.20, n.fbm2(q * 20.0, w * 46.0, 4u32) + 0.10 - el * 1.6)
+                c = v(0.012, 0.034, 0.052).lerp(v(0.185, 0.300, 0.350), lit).lerp(v(0.008, 0.018, 0.026), bare * 0.75)
+                // high up, a crack of blue light where the cavern is
+                let mx = (a - 0.012 - 0.002 * std.f32.sin(el * 400.0)) / 0.0011
+                let my = (el - 0.060) / 0.0060
+                c = c.add(v(0.10, 0.62, 0.80).mul(std.f32.exp(0.0 - mx * mx - my * my) * 1.4 + 0.10 * std.f32.exp(0.0 - (mx * mx + my * my) * 0.03)))
+            }
+            // pines along the edge of the village
+            let u = az * 150.0
+            let i = std.f32.floor(u)
+            let tall = 0.004 + 0.012 * n.hash2(i.to_i32(), 9)
+            let across = std.f32.abs(u - i - 0.5) * 2.0
+            if el < tall * (1.0 - across) + 0.002 { c = v(0.004, 0.009, 0.013) }
+        }
+        if el < 0.004 {
+            // the valley floor, seen from height
+            let high: f32 = if k.from_home { 9.0 } else { 520.0 }
+            let t = high / std.f32.max(0.0 - d.y, 0.0035)
+            let gx = d.x * t
+            let gz = d.z * t
+            let snow = 0.5 + 0.5 * n.fbm2(gx * 0.004, gz * 0.004, 5u32)
+            let trees = world.smooth(0.05, 0.22, n.fbm2(gx * 0.011 + 40.0, gz * 0.011, 5u32))
+            let haze = world.smooth(200.0, 7000.0, t)
+            c = v(0.026, 0.052, 0.070).mul(0.55 + snow * 0.8).lerp(v(0.004, 0.010, 0.014), trees * 0.85).lerp(v(0.012, 0.034, 0.048), haze)
+            // a frozen river, and the millpond where it widens
+            let bend = gx - 260.0 * std.f32.sin(gz * 0.0016) - 60.0
+            let river = world.smooth(26.0, 14.0, std.f32.abs(bend))
+            c = c.lerp(v(0.045, 0.110, 0.140), river * (1.0 - haze))
+            // houses gather along it
+            let cell: f32 = if k.from_home { 19.0 } else { 34.0 }
+            let ix = std.f32.floor(gx / cell)
+            let iz = std.f32.floor(gz / cell)
+            for oz in 0..3u32 {
+                for ox in 0..3u32 {
+                    let hx = ix + ox.to_f32() - 1.0
+                    let hz = iz + oz.to_f32() - 1.0
+                    let h = n.hash2(hx.to_i32() + 700, hz.to_i32() + 300)
+                    let px = (hx + 0.2 + 0.6 * n.hash2(hx.to_i32(), hz.to_i32() + 11)) * cell
+                    let pz = (hz + 0.2 + 0.6 * n.hash2(hx.to_i32() + 23, hz.to_i32())) * cell
+                    let near = std.f32.abs(px - 260.0 * std.f32.sin(pz * 0.0016) - 60.0)
+                    let town = world.smooth(420.0, 60.0, near) * world.smooth(4200.0, 900.0, std.f32.sqrt(px * px + pz * pz))
+                    if h > town * 0.42 || near < 30.0 { continue }
+                    let r = std.f32.sqrt((gx - px) * (gx - px) + (gz - pz) * (gz - pz))
+                    let wake = n.hash2(hx.to_i32() + 5, hz.to_i32() + 77)
+                    let size = std.f32.max(3.2, t * 0.0021)
+                    let glow = std.f32.exp(0.0 - r * r / (size * size)) + 0.05 * std.f32.exp(0.0 - r * r / (size * size * 24.0))
+                    if wake < k.lit { c = c.add(v(5.0, 2.1, 0.62).mul(glow * (0.6 + wake))) }
+                    else { c = c.lerp(v(0.010, 0.016, 0.022), glow * 0.8) }
+                }
+            }
+        }
+        bloodshot.Rgba2D { r: c.x, g: c.y, b: c.z, a: 1.0 }
+    }
+}
+
+pub fn night(mut g: bloodshot.Geometry3D, k: Night) -> bloodshot.Map3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    bloodshot.Color2D.bake_par<Night>(SKY_W, SKY_H, k).upload_env_hdr(mut g)?
+}

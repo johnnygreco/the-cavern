@@ -1,0 +1,293 @@
+/// Every place a pair of eyes can stand, shared by the camera crew and the game.
+namespace world
+
+pub const KITCHEN: u64 = 0
+pub const MOUTH: u64 = 1
+pub const TUNNEL: u64 = 2
+pub const GATE: u64 = 3
+pub const FURNACE: u64 = 4
+pub const CAVERN: u64 = 5
+pub const NAMES: [str; 6] = ["your kitchen", "the mouth of the mine", "the service tunnel", "the floodgate", "the old furnace", "the cavern"]
+
+/// Somewhere to stand. The first stand of each room is the painter's camera, which matches the CGA picture.
+@derive(Copy)
+pub struct Stand {
+    pub room: u64
+    pub at: P3
+    /// The middle of the front cube face looks here.
+    pub front: P3
+}
+
+/// The first `OLD` were filmed first: a room's posts are these, then the steps of its walks, then the rest.
+pub const OLD: u64 = 17
+pub const STANDS: [Stand; 53] = [
+    Stand { room: 0, at: P3 { x: 0.0, y: 1.6, z: 0.0 }, front: P3 { x: 0.0, y: 1.6, z: -9.0 } }
+    Stand { room: 0, at: P3 { x: 0.10, y: 1.62, z: -2.35 }, front: P3 { x: 0.10, y: 1.62, z: -9.0 } }
+    Stand { room: 1, at: P3 { x: 0.0, y: 1.6, z: 0.0 }, front: P3 { x: 0.0, y: 1.6, z: -9.0 } }
+    Stand { room: 1, at: P3 { x: 0.1, y: 1.66, z: -3.4 }, front: P3 { x: 0.1, y: 1.62, z: -9.0 } }
+    Stand { room: 1, at: P3 { x: 1.9, y: 1.66, z: -5.7 }, front: P3 { x: 3.3, y: 1.62, z: -9.0 } }
+    Stand { room: 2, at: P3 { x: 0.0, y: 1.6, z: 0.0 }, front: P3 { x: 0.0, y: 1.6, z: -9.0 } }
+    Stand { room: 2, at: P3 { x: 0.05, y: 1.62, z: -3.7 }, front: P3 { x: 0.05, y: 1.62, z: -9.0 } }
+    Stand { room: 3, at: P3 { x: 0.0, y: 1.6, z: 0.0 }, front: P3 { x: 0.0, y: 1.6, z: -9.0 } }
+    Stand { room: 3, at: P3 { x: 1.35, y: 1.62, z: -3.5 }, front: P3 { x: 0.75, y: 1.62, z: -9.0 } }
+    Stand { room: 4, at: P3 { x: 0.0, y: 1.6, z: 0.0 }, front: P3 { x: 0.0, y: 1.6, z: -9.0 } }
+    Stand { room: 4, at: P3 { x: 0.2, y: 1.62, z: -3.9 }, front: P3 { x: 0.2, y: 1.62, z: -9.0 } }
+    Stand { room: 4, at: P3 { x: 2.65, y: 1.62, z: -6.2 }, front: P3 { x: 2.95, y: 1.62, z: -9.0 } }
+    Stand { room: 5, at: P3 { x: 0.0, y: 1.6, z: 0.0 }, front: P3 { x: 0.0, y: 1.6, z: -9.0 } }
+    Stand { room: 5, at: P3 { x: 8.2, y: 4.26, z: -16.2 }, front: P3 { x: -1.77, y: 2.0, z: -7.2 } }
+    Stand { room: 5, at: P3 { x: 5.2, y: 3.30, z: -13.4 }, front: P3 { x: -1.77, y: 2.0, z: -7.2 } }
+    Stand { room: 5, at: P3 { x: 2.42, y: 2.20, z: -12.62 }, front: P3 { x: -1.77, y: 2.0, z: -7.2 } }
+    Stand { room: 5, at: P3 { x: 0.39, y: 1.66, z: -7.4 }, front: P3 { x: -1.77, y: 1.7, z: -7.2 } }
+    // the kitchen, always facing the table: to the pipe, and round to the door
+    Stand { room: 0, at: P3 { x: 0.22, y: 1.62, z: -3.45 }, front: P3 { x: -0.78, y: 1.62, z: -3.80 } }
+    Stand { room: 0, at: P3 { x: 0.34, y: 1.62, z: -4.50 }, front: P3 { x: -0.78, y: 1.62, z: -3.80 } }
+    Stand { room: 0, at: P3 { x: -0.70, y: 1.62, z: -2.55 }, front: P3 { x: -0.78, y: 1.62, z: -3.80 } }
+    Stand { room: 0, at: P3 { x: -1.55, y: 1.62, z: -2.80 }, front: P3 { x: -0.78, y: 1.62, z: -3.80 } }
+    Stand { room: 0, at: P3 { x: -2.28, y: 1.62, z: -3.40 }, front: P3 { x: -0.78, y: 1.62, z: -3.80 } }
+    Stand { room: 0, at: P3 { x: -2.48, y: 1.62, z: -4.65 }, front: P3 { x: -0.78, y: 1.62, z: -3.80 } }
+    // the mouth of the mine: over the grate to the tunnel, and up to the cage
+    Stand { room: 1, at: P3 { x: 0.25, y: 1.68, z: -4.75 }, front: P3 { x: 0.25, y: 1.68, z: -12.0 } }
+    Stand { room: 1, at: P3 { x: 0.33, y: 1.68, z: -6.05 }, front: P3 { x: 0.33, y: 1.68, z: -12.0 } }
+    Stand { room: 1, at: P3 { x: -0.35, y: 1.68, z: -7.25 }, front: P3 { x: -0.35, y: 1.68, z: -12.0 } }
+    Stand { room: 1, at: P3 { x: -1.30, y: 1.68, z: -7.95 }, front: P3 { x: -1.30, y: 1.68, z: -12.0 } }
+    Stand { room: 1, at: P3 { x: -2.15, y: 1.68, z: -8.60 }, front: P3 { x: -2.15, y: 1.68, z: -12.0 } }
+    Stand { room: 1, at: P3 { x: 2.50, y: 1.68, z: -6.85 }, front: P3 { x: 2.50, y: 1.68, z: -12.0 } }
+    Stand { room: 1, at: P3 { x: 3.10, y: 1.68, z: -7.95 }, front: P3 { x: 3.10, y: 1.68, z: -12.0 } }
+    // the tunnel, between the rails
+    Stand { room: 2, at: P3 { x: -0.25, y: 1.62, z: -4.80 }, front: P3 { x: -0.25, y: 1.62, z: -12.0 } }
+    Stand { room: 2, at: P3 { x: -0.34, y: 1.62, z: -5.50 }, front: P3 { x: -0.34, y: 1.62, z: -12.0 } }
+    Stand { room: 2, at: P3 { x: -0.55, y: 1.62, z: -6.60 }, front: P3 { x: -0.55, y: 1.62, z: -12.0 } }
+    Stand { room: 2, at: P3 { x: -0.72, y: 1.62, z: -7.70 }, front: P3 { x: -0.72, y: 1.62, z: -12.0 } }
+    Stand { room: 2, at: P3 { x: -0.83, y: 1.62, z: -8.70 }, front: P3 { x: -0.83, y: 1.62, z: -12.0 } }
+    Stand { room: 2, at: P3 { x: 0.0, y: 1.62, z: -2.50 }, front: P3 { x: 0.0, y: 1.62, z: -12.0 } }
+    // the floodgate, always facing the gate and its wheel at once
+    Stand { room: 3, at: P3 { x: 1.62, y: 1.62, z: -4.35 }, front: P3 { x: 1.41, y: 1.62, z: -5.33 } }
+    Stand { room: 3, at: P3 { x: 1.88, y: 1.62, z: -5.15 }, front: P3 { x: 1.62, y: 1.62, z: -6.12 } }
+    Stand { room: 3, at: P3 { x: 2.45, y: 1.62, z: -3.35 }, front: P3 { x: 2.06, y: 1.62, z: -4.27 } }
+    Stand { room: 3, at: P3 { x: 3.45, y: 1.62, z: -3.45 }, front: P3 { x: 2.85, y: 1.62, z: -4.25 } }
+    Stand { room: 3, at: P3 { x: 1.35, y: 1.62, z: -2.20 }, front: P3 { x: 1.21, y: 1.62, z: -3.19 } }
+    // the furnace: past the hatch to the stairs, and back
+    Stand { room: 4, at: P3 { x: -0.70, y: 1.62, z: -4.85 }, front: P3 { x: -0.70, y: 1.62, z: -12.0 } }
+    Stand { room: 4, at: P3 { x: -1.60, y: 1.62, z: -5.85 }, front: P3 { x: -1.60, y: 1.62, z: -12.0 } }
+    Stand { room: 4, at: P3 { x: -2.55, y: 1.62, z: -6.90 }, front: P3 { x: -2.55, y: 1.62, z: -12.0 } }
+    Stand { room: 4, at: P3 { x: -3.05, y: 1.62, z: -8.10 }, front: P3 { x: -3.05, y: 1.62, z: -12.0 } }
+    Stand { room: 4, at: P3 { x: 0.15, y: 1.62, z: -2.50 }, front: P3 { x: 0.15, y: 1.62, z: -12.0 } }
+    // where something is close by: under the tunnel's lantern, and along the bricks of the furnace
+    Stand { room: 2, at: P3 { x: -0.46, y: 1.62, z: -6.10 }, front: P3 { x: -0.46, y: 1.62, z: -12.0 } }
+    Stand { room: 4, at: P3 { x: -2.08, y: 1.62, z: -6.37 }, front: P3 { x: -2.08, y: 1.62, z: -12.0 } }
+    Stand { room: 4, at: P3 { x: -2.82, y: 1.62, z: -7.50 }, front: P3 { x: -2.82, y: 1.62, z: -12.0 } }
+    // the cavern, halfway along three pieces of its walks, where the spikes of the ridge are within arm's reach
+    Stand { room: 5, at: P3 { x: 2.88333, y: 2.38314, z: -12.75 }, front: P3 { x: -1.77, y: 2.0, z: -7.2 } }
+    Stand { room: 5, at: P3 { x: 2.25083, y: 2.15282, z: -12.185 }, front: P3 { x: -1.77, y: 2.0, z: -7.2 } }
+    Stand { room: 5, at: P3 { x: 1.9125, y: 2.05895, z: -11.315 }, front: P3 { x: -1.77, y: 2.0, z: -7.2 } }
+    // the kitchen again, from where he steps back to let them in: the same spot as the one by the table's end, on the last night
+    Stand { room: 0, at: P3 { x: -1.55, y: 1.62, z: -2.80 }, front: P3 { x: -2.70, y: 1.62, z: -6.32 } }
+]
+
+/// Where he waits when the front door is open for good, and the place that shows it.
+pub const WELCOME: u64 = 20
+pub const OPEN_HOUSE: u64 = 52
+
+/// Neighbouring stands with nothing filmed between them.
+pub const LINKS: [(u64, u64); 32] = [
+    (1, 17), (17, 18), (1, 19), (19, 20), (20, 21), (21, 22)
+    (3, 23), (23, 24), (24, 25), (25, 26), (26, 27), (4, 28), (28, 29)
+    (35, 6), (6, 30), (30, 31), (31, 46), (46, 32), (32, 33), (33, 34)
+    (40, 8), (8, 36), (36, 37), (8, 38), (38, 39)
+    (45, 10), (10, 41), (41, 42), (42, 47), (47, 43), (43, 48), (48, 44)
+]
+
+/// A walk between two stands, filmed at `steps` smaller stations along the way.
+@derive(Copy)
+pub struct Walk { pub a: u64, pub b: u64, pub steps: u64 }
+
+pub const WALKS: [Walk; 6] = [
+    Walk { a: 3, b: 4, steps: 3 }
+    Walk { a: 10, b: 11, steps: 3 }
+    Walk { a: 13, b: 14, steps: 4 }
+    Walk { a: 14, b: 16, steps: 7 }
+    Walk { a: 14, b: 15, steps: 2 }
+    Walk { a: 15, b: 16, steps: 5 }
+]
+
+/// Where the camera is on a walk, `k` steps out of `steps + 1`.
+pub fn walk_at(w: Walk, k: f32) -> P3 {
+    let a = STANDS[w.a]
+    let b = STANDS[w.b]
+    let t = k / (w.steps + 1).to_f32()
+    let p = a.at.lerp(b.at, t)
+    if a.room != CAVERN { return p }
+    // the ledge is not a straight ramp: follow it, and meet both ends exactly
+    let lift = p.y - cavern_ground(p.x, p.z)
+    let ea = a.at.y - cavern_ground(a.at.x, a.at.z)
+    let eb = b.at.y - cavern_ground(b.at.x, b.at.z)
+    p3(p.x, p.y - lift + mix(ea, eb, t), p.z)
+}
+
+/// Heading of the front face, 0 along -Z and growing to the right.
+pub fn heading(from: P3, to: P3) -> f32 { std.f32.atan2(to.x - from.x, from.z - to.z) }
+
+/// The `i`-th camera of a room: its stands first, then the steps of its walks.
+@derive(Copy)
+pub struct Post { pub at: P3, pub yaw: f32 }
+
+pub fn post(room: u64, i: u64) -> Post {
+    let n: u64 = 0
+    for k in 0..OLD {
+        let s = STANDS[k]
+        if s.room != room { continue }
+        if n == i { return Post { at: s.at, yaw: heading(s.at, s.front) } }
+        n += 1
+    }
+    for k in 0..WALKS.len() {
+        let w = WALKS[k]
+        if STANDS[w.a].room != room { continue }
+        for j in 1..w.steps + 1 {
+            if n == i {
+                let at = walk_at(w, j.to_f32())
+                return Post { at, yaw: heading(at, STANDS[w.a].front) }
+            }
+            n += 1
+        }
+    }
+    for k in OLD..STANDS.len() {
+        let s = STANDS[k]
+        if s.room != room { continue }
+        if n == i { return Post { at: s.at, yaw: heading(s.at, s.front) } }
+        n += 1
+    }
+    Post { at: p3(0.0, 1.6, 0.0), yaw: 0.0 }
+}
+
+/// Which of its room's posts a stand is.
+pub fn post_of(stand: u64) -> u64 {
+    let room = STANDS[stand].room
+    let n: u64 = 0
+    for k in 0..OLD { if k == stand { return n }; if STANDS[k].room == room { n += 1 } }
+    for w in WALKS { if STANDS[w.a].room == room { n += w.steps } }
+    for k in OLD..stand { if STANDS[k].room == room { n += 1 } }
+    n
+}
+
+/// A straight piece of a room's paths, and the posts at its ends.
+@derive(Copy)
+pub struct Rail { pub a: P3, pub b: P3, pub pa: u64, pub pb: u64 }
+
+/// Everywhere there is to walk in a room.
+pub fn rails(room: u64) -> Vec<Rail> {
+    let v: Vec<Rail> = []
+    let base: u64 = 0
+    for k in 0..OLD { if STANDS[k].room == room { base += 1 } }
+    for w in WALKS {
+        if STANDS[w.a].room != room { continue }
+        for j in 0..w.steps + 1 {
+            let pa = if j == 0 { post_of(w.a) } else { base + j - 1 }
+            let pb = if j == w.steps { post_of(w.b) } else { base + j }
+            v.push(Rail { a: walk_at(w, j.to_f32()), b: walk_at(w, (j + 1).to_f32()), pa, pb })
+        }
+        base += w.steps
+    }
+    // a stand that was added on a walk makes two pieces of one
+    if room == CAVERN {
+        for k in OLD..STANDS.len() {
+            if STANDS[k].room != room { continue }
+            let at = STANDS[k].at
+            for i in 0..v.len() {
+                let r = v[i]
+                if P3.length(P3.sub(at, r.a)) + P3.length(P3.sub(at, r.b)) > P3.length(P3.sub(r.a, r.b)) + 0.004 { continue }
+                let q = post_of(k)
+                v[i] = Rail { a: r.a, b: at, pa: r.pa, pb: q }
+                v.insert(i + 1, Rail { a: at, b: r.b, pa: q, pb: r.pb }) catch { _ => {} }
+                break
+            }
+        }
+    }
+    for l in LINKS { if STANDS[l.0].room == room { v.push(Rail { a: STANDS[l.0].at, b: STANDS[l.1].at, pa: post_of(l.0), pb: post_of(l.1) }) } }
+    v
+}
+
+/// A direction in the room, seen from a cube whose front face is turned by `yaw`.
+pub fn into_cube(d: P3, yaw: f32) -> P3 {
+    let c = std.f32.cos(yaw)
+    let s = std.f32.sin(yaw)
+    p3(c * d.x + s * d.z, d.y, c * d.z - s * d.x)
+}
+pub fn out_of_cube(d: P3, yaw: f32) -> P3 {
+    let c = std.f32.cos(yaw)
+    let s = std.f32.sin(yaw)
+    p3(c * d.x - s * d.z, d.y, s * d.x + c * d.z)
+}
+
+// ---- where things are, for both the painter and the camera --------------------------------------
+
+pub const PIPE_X: f32 = 0.35
+pub const LIFT: P3 = P3 { x: 3.45, y: 0.0, z: -9.3 }
+pub const GRATE: P3 = P3 { x: 0.35, y: 0.0, z: -6.9 }
+pub const CAVE_X: f32 = -2.3
+pub const WHEEL: P3 = P3 { x: 1.95, y: 1.28, z: -6.1 }
+pub const GATE_X: f32 = -0.55
+pub const GATE_Z: f32 = -7.4
+/// The tip of the kettle's spout.
+pub const SPOUT: P3 = P3 { x: 1.652, y: 1.108, z: -4.812 }
+pub const CRACK: P3 = P3 { x: 3.05, y: 1.32, z: -8.15 }
+/// Where dinners go down to the lower works: a flap in the wall, to the right of the cracked pipe.
+pub const CHUTE: P3 = P3 { x: 4.62, y: 1.02, z: -6.45 }
+pub const FURNACE_AT: P3 = P3 { x: -0.55, y: 0.0, z: -8.4 }
+/// The same crack from below: where it is in the roof over the coal, and half its width less how far something is from its middle.
+pub const RIFT: P3 = P3 { x: 0.15, y: 5.95, z: -8.0 }
+pub fn rift(x: f32, z: f32) -> f32 {
+    let t = z - RIFT.z
+    let mid = RIFT.x + 0.22 * t + 0.17 * std.f32.sin(t * 2.3) + 0.06 * std.f32.sin(t * 6.7 + 1.0)
+    0.19 * smooth(1.95, 0.5, std.f32.abs(t)) + 0.03 * std.f32.sin(t * 5.0) - std.f32.abs(x - mid) - 0.03
+}
+
+/// Where a shaft comes down into the tunnel from the snow, near its far end: the middle of it, at the height of the roof.
+pub const VENT: P3 = P3 { x: -0.62, y: 2.62, z: -12.45 }
+
+/// Bend of the service tunnel.
+pub fn tunnel_x(z: f32) -> f32 { 0.75 * std.f32.sin((z + 1.0) * 0.17) * smooth(-2.0, -9.0, z) }
+
+/// The dry channel at the mountain's mouth, from the drain in the cliff, under the grate and off down the valley.
+pub const CHANNEL: [P3; 5] = [
+    P3 { x: 0.75, y: 0.0, z: -11.5 }, P3 { x: 0.35, y: 0.0, z: -6.9 }, P3 { x: -1.2, y: 0.0, z: -4.6 }
+    P3 { x: -2.7, y: 0.0, z: -1.8 }, P3 { x: -4.6, y: 0.0, z: 2.6 }
+]
+pub fn channel_gap(x: f32, z: f32) -> f32 {
+    let best: f32 = 100.0
+    for i in 0..4u64 {
+        let a = CHANNEL[i]
+        let b = CHANNEL[i + 1]
+        best = std.f32.min(best, beside_line(x, z, a.x, a.z, b.x, b.z))
+    }
+    best
+}
+
+// ---- the ride -----------------------------------------------------------------------------------
+
+/// When the lift sets off, when it stops, when the last strand goes, and when it is all over. Both ways of seeing it keep to this.
+pub const SETS_OFF: f32 = 0.70
+pub const STOPS: f32 = 6.0
+pub const SNAPS: f32 = 8.25
+pub const HITS: f32 = SNAPS + 1.565
+/// How high it gets.
+pub const TOPS: f32 = 12.0
+/// When each strand of the cable parts. The sixth is the last.
+pub const PARTS_AT: [f32; 6] = [6.85, 7.20, 7.48, 7.72, 7.93, SNAPS]
+/// How high the cage hangs.
+pub fn cage_high(t: f32) -> f32 {
+    if t <= SETS_OFF { return 0.0 }
+    if t < STOPS {
+        // it takes a moment to get going, and none at all to stop
+        let long = STOPS - SETS_OFF
+        let q = t - SETS_OFF
+        let slow: f32 = 1.2
+        let v = TOPS / (long - slow * 0.5)
+        return if q < slow { v * q * q / (2.0 * slow) } else { v * (q - slow * 0.5) }
+    }
+    let k = t - STOPS
+    let y = TOPS + 0.16 * std.f32.exp(0.0 - 3.6 * k) * std.f32.sin(k * 15.0)
+    // every strand that goes lets it down a little
+    for i in 0..5u64 { let q = t - PARTS_AT[i]; if q > 0.0 { y -= 0.030 * smooth(0.0, 0.05, q) + 0.05 * std.f32.exp(0.0 - 6.0 * q) * std.f32.sin(q * 26.0) } }
+    if t > SNAPS { let q = t - SNAPS; y = std.f32.max(y - 4.9 * q * q, 0.0) }
+    y
+}

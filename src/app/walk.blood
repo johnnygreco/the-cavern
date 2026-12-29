@@ -1,0 +1,458 @@
+/// Where the hero is, and how he gets about: by hand, one step at a time, or by being told where to go.
+/// Both views share it. Without a graphics chip he keeps within an arm's reach of the paths that were filmed; with one he has the
+/// whole floor.
+namespace app
+
+/// How far off the middle of a path he may stray.
+const STRAY: f32 = 0.30
+
+/// The piece of path nearest to him: the posts at its two ends, how far along it he is, and where his eyes are.
+@derive(Copy)
+struct Here { eye: world.P3, pa: u64, pb: u64, k: f32 }
+
+fn level(a: world.P3, b: world.P3) -> f32 { let x = a.x - b.x; let z = a.z - b.z; std.f32.sqrt(x * x + z * z) }
+
+/// How far along a rail the nearest point to `p` is, and how far away.
+fn onto(r: world.Rail, p: world.P3) -> (f32, f32) {
+    let bx = r.b.x - r.a.x
+    let bz = r.b.z - r.a.z
+    let t = world.clamp01(((p.x - r.a.x) * bx + (p.z - r.a.z) * bz) / std.f32.max(bx * bx + bz * bz, 0.0001))
+    (t, level(p, world.P3.lerp(r.a, r.b, t)))
+}
+
+fn App.here(a: App) -> Here {
+    let best = Here { eye: a.pos, pa: 0, pb: 0, k: 0.0 }
+    let least: f32 = 1000.0
+    for r in a.rails {
+        let (t, d) = onto(r, a.pos)
+        if d < least {
+            least = d
+            best = Here { eye: world.p3(a.pos.x, world.mix(r.a.y, r.b.y, t), a.pos.z), pa: r.pa, pb: r.pb, k: t }
+        }
+    }
+    best
+}
+
+/// Puts him somewhere without his walking there.
+fn App.put(mut a: App, stand: u64) {
+    a.pos = world.STANDS[stand].at
+    a.spot = stand
+    a.way.clear()
+    a.vx = 0.0
+    a.vz = 0.0
+    a.pace = 0.0
+    a.shove = 0.0
+    a.errand = ""
+    a.lead = 99
+    if a.loose() {
+        a.duck = 0.0
+        let p = a.grounds[a.at_room].keep(a.pos)
+        a.pos = world.p3(p.x, a.grounds[a.at_room].floor_at(p.x, p.z) + TALL, p.z)
+    }
+}
+
+/// Whether he can do it from where he is. What is within reach needs no walking to, whichever side of it he is on.
+fn App.at_hand(a: App, line: str, to: u64) -> bool {
+    let s = world.STANDS[to].at
+    if level(a.pos, s) <= 0.62 { return true }
+    if !a.loose() || story.read(line).verb == story.Verb.Go { return false }
+    let .Some(p) = a.subject(line) else { return false }
+    level(a.pos, p) < std.f32.max(level(s, p) + 0.30, 1.30)
+}
+
+/// For looking the rooms over without playing: stands him `k` of the way along path `rail` of a room, turned to `yaw`, and
+/// answers how many paths the room has.
+pub fn App.visit(mut a: App, room: u64, rail: u64, k: f32, yaw: f32, pitch: f32) -> u64 {
+    if a.at_room != room { a.game.room = room; a.game.stand = match room { world.KITCHEN => 1u64, world.MOUTH => 3u64, world.TUNNEL => 35u64, world.GATE => 40u64, world.FURNACE => 45u64, _ => story.DOOR }; a.go_room(room) }
+    if rail < a.rails.len() {
+        let r = a.rails[rail]
+        a.pos = world.P3.lerp(r.a, r.b, k)
+        a.yaw = yaw
+        a.pitch = pitch
+        a.way.clear()
+        a.vx = 0.0
+        a.vz = 0.0
+        a.gaze = .None
+    }
+    a.rails.len()
+}
+
+/// Puts him anywhere on the floor, for the tools that look into every corner. The wizard holds still for it.
+pub fn App.place(mut a: App, x: f32, z: f32, yaw: f32, pitch: f32) {
+    a.pos = world.p3(x, a.pos.y, z)
+    if a.loose() { a.pos.y = a.grounds[a.at_room].floor_at(x, z) + TALL }
+    a.yaw = yaw
+    a.pitch = pitch
+    a.way.clear()
+    a.vx = 0.0
+    a.vz = 0.0
+    a.gaze = .None
+    a.game.duel = story.Duel { phase: .Asleep }
+}
+
+fn App.moving(a: App) -> bool { a.way.len() > 0 || a.vx * a.vx + a.vz * a.vz > 0.02 }
+
+/// The shortest way along the paths to a stand.
+fn App.route(mut a: App, to: u64) {
+    a.way.clear()
+    if a.loose() { a.find_way(to); return }
+    let goal = world.post_of(to)
+    let at = Vec.filled<world.P3>(64, a.pos)
+    let far = Vec.filled<f32>(64, 1000.0)
+    let from = Vec.filled<u64>(64, 99)
+    for r in a.rails { at[r.pa] = r.a; at[r.pb] = r.b }
+    let h = a.here()
+    far[h.pa] = level(a.pos, at[h.pa])
+    far[h.pb] = level(a.pos, at[h.pb])
+    for _ in 0..a.rails.len() {
+        let done = true
+        for r in a.rails {
+            let l = level(r.a, r.b)
+            if far[r.pa] + l < far[r.pb] - 0.001 { far[r.pb] = far[r.pa] + l; from[r.pb] = r.pa; done = false }
+            if far[r.pb] + l < far[r.pa] - 0.001 { far[r.pa] = far[r.pb] + l; from[r.pa] = r.pb; done = false }
+        }
+        if done { break }
+    }
+    if far[goal] > 900.0 { a.way.push(world.STANDS[to].at); return }
+    let back: Vec<u64> = []
+    let i = goal
+    while i < 64 && back.len() < 64 { back.push(i); i = from[i] }
+    let n = back.len()
+    for k in 0..n { a.way.push(at[back[n - 1 - k]]) }
+    // no doubling back to a post he has already passed
+    if n > 1 && level(a.pos, a.way[1]) < level(a.way[0], a.way[1]) { let _ = a.way.remove(0) catch { _ => a.pos } }
+    a.length = 0.0
+    let p = a.pos
+    for q in a.way { a.length += level(p, q); p = q }
+}
+
+/// Walks on for one frame. Answers whether he has just arrived where he was sent.
+fn App.step(mut a: App, dt: f32) -> bool {
+    let was = a.pos
+    let there = false
+    let pushed = a.push_x != 0.0 || a.push_z != 0.0
+    if pushed && a.going == 0 && !a.busy() {
+        // his own feet: forward is where he looks
+        if a.way.len() > 0 || a.errand != "" || a.march < 90 { a.way.clear(); a.errand = ""; a.march = 99; a.queued.clear() }
+        let speed: f32 = if a.fast { 3.7 } else { 2.15 }
+        let l = std.f32.max(std.f32.sqrt(a.push_x * a.push_x + a.push_z * a.push_z), 1.0)
+        let f = a.push_z / l * speed
+        let s = a.push_x / l * speed * 0.8
+        let q = std.f32.min(dt * 11.0, 1.0)
+        a.vx += (std.f32.sin(a.yaw) * f + std.f32.cos(a.yaw) * s - a.vx) * q
+        a.vz += (std.f32.sin(a.yaw) * s - std.f32.cos(a.yaw) * f - a.vz) * q
+        a.gaze = .None
+    } else {
+        let q = std.f32.max(1.0 - dt * 13.0, 0.0)
+        a.vx *= q
+        a.vz *= q
+        if a.vx * a.vx + a.vz * a.vz < 0.0025 { a.vx = 0.0; a.vz = 0.0 }
+    }
+    if a.way.len() > 0 && a.going == 0 {
+        // sent somewhere: long ways are walked faster, and the last step is a slow one
+        let left: f32 = level(a.pos, a.way[0])
+        for i in 1..a.way.len() { left += level(a.way[i - 1], a.way[i]) }
+        let top = std.f32.clamp(a.length / 1.7, 2.3, 3.9)
+        // nobody walks off backwards: he turns round first
+        if a.gaze is .Some(_) && a.u >= 1.0 { top *= world.mix(0.12, 1.0, world.smooth(2.3, 1.1, std.f32.abs(turn_by(a.yaw, toward(a.pos, a.way[0]).0)))) }
+        a.pace += (std.f32.min(top, 0.7 + left * 4.0) - a.pace) * std.f32.min(dt * 9.0, 1.0)
+        let go = a.pace * dt
+        let tall = a.pos.y
+        while go > 0.0 && a.way.len() > 0 {
+            let to = a.way[0]
+            let l = level(a.pos, to)
+            if l <= go { a.pos = to; go -= l; let _ = a.way.remove(0) catch { _ => to } } else { a.pos = world.P3.lerp(a.pos, to, go / l); go = 0.0 }
+        }
+        if a.loose() { a.pos.y = tall }
+        if a.way.len() == 0 { a.pace = 0.0; there = true }
+    } else if a.loose() {
+        if a.vx != 0.0 || a.vz != 0.0 { a.glide(dt); a.leave_by(dt) }
+    } else if a.vx != 0.0 || a.vz != 0.0 {
+        let p = world.p3(a.pos.x + a.vx * dt, a.pos.y, a.pos.z + a.vz * dt)
+        // slide along the edge of the path instead of leaving it
+        let least: f32 = 1000.0
+        let c = p
+        for r in a.rails { let (t, d) = onto(r, p); if d < least { least = d; c = world.P3.lerp(r.a, r.b, t) } }
+        if least > STRAY {
+            let k = STRAY / least
+            p = world.p3(c.x + (p.x - c.x) * k, c.y, c.z + (p.z - c.z) * k)
+        }
+        a.pos = world.p3(p.x, c.y, p.z)
+        a.leave_by(dt)
+    }
+    let moved = level(was, a.pos)
+    if a.loose() { a.pass(); if a.march < 90 { a.lead_on(); there = false } }
+    a.walked += moved / 2.3
+    a.tread += moved
+    if a.tread > 0.86 { a.tread = 0.0; if moved > 0.0 { a.tell("sound halt") } }
+    if moved > 0.0 { a.settle(); if a.paper != 0 { a.paper_far += moved; if a.paper_far > 0.5 { a.put_away() } } }
+    there
+}
+
+/// Whether a stand is one for him to be at. The others are where the painter sat, one in each room, and the open house.
+fn his_own(stand: u64) -> bool { match stand { 0 | 2 | 5 | 7 | 9 | 12 | world.OPEN_HOUSE => false, _ => true } }
+
+/// Tells the game which of its stands he is nearest to. In the cavern that decides whether the bolt can reach him.
+fn App.settle(mut a: App) {
+    let best = a.spot
+    let least: f32 = 1000.0
+    for i in 0..world.STANDS.len() {
+        let s = world.STANDS[i]
+        if s.room != a.at_room || !his_own(i) { continue }
+        let d = level(s.at, a.pos)
+        if d < least { least = d; best = i }
+    }
+    a.spot = best
+    if a.at_room == world.CAVERN && a.loose() {
+        // here it is the ice itself that hides him or does not, and on the stairs it is the rock
+        best = if a.inside().1 > 0.0 { story.DOOR } else if level(world.STANDS[story.FACE].at, a.pos) < 1.9 { story.FACE } else if a.grounds[world.CAVERN].hidden(a.pos.x, a.pos.z) { story.COVER } else if level(world.STANDS[story.DOOR].at, a.pos) < 1.5 { story.DOOR } else { story.MID }
+    } else if a.at_room == world.CAVERN {
+        best = if level(world.STANDS[story.FACE].at, a.pos) < 1.9 { story.FACE } else if level(world.STANDS[story.COVER].at, a.pos) < 1.05 { story.COVER } else if level(world.STANDS[story.DOOR].at, a.pos) < 1.5 { story.DOOR } else { story.MID }
+    }
+    if a.game.room == a.at_room && a.game.stand != best { a.game.stand = best; a.show_pack() }
+}
+
+/// The ways out: where they are taken from, which way they lie, and what taking them is called.
+struct Exit { stand: u64, to: world.P3, line: str, wide: f32 = 1.0 }
+/// The same where he walks where he likes: the middle of each way out, and how near to it counts as taking it. The passages
+/// between the rooms are not among them: those he simply walks through.
+fn ways_out(room: u64) -> Vec<Exit> {
+    match room {
+        world.KITCHEN => [Exit { stand: story.BY_DOOR, to: world.p3(-2.57, 1.2, -5.75), line: "go out", wide: 0.80 }]
+        world.MOUTH => [Exit { stand: story.BY_CAGE, to: world.p3(3.45, 1.2, -9.45), line: "ride lift", wide: 0.72 }, Exit { stand: 3, to: world.p3(5.0, 0.4, 11.3), line: "go home", wide: 1.4 }]
+        // only when it is all over: until then the stairs are there to be walked
+        world.CAVERN => [Exit { stand: story.DOOR, to: world.p3(8.75, 3.9, -16.6), line: "go home", wide: 0.95 }]
+        _ => []
+    }
+}
+fn exits(room: u64) -> Vec<Exit> {
+    match room {
+        world.KITCHEN => [Exit { stand: story.BY_DOOR, to: world.p3(-2.57, 1.2, -5.7), line: "go out" }]
+        world.MOUTH => [Exit { stand: story.BY_CAVE, to: world.p3(-2.3, 1.2, -9.8), line: "enter tunnel" }, Exit { stand: story.BY_CAGE, to: world.p3(3.45, 1.2, -9.4), line: "ride lift" }, Exit { stand: 3, to: world.p3(0.1, 1.2, -1.0), line: "go home" }]
+        world.TUNNEL => [Exit { stand: story.TUNNEL_END, to: world.p3(-0.95, 1.2, -10.5), line: "go on" }, Exit { stand: story.TUNNEL_START, to: world.p3(0.0, 1.2, 0.0), line: "go back" }]
+        world.GATE => [Exit { stand: story.WALKWAY, to: world.p3(5.2, 1.2, -3.5), line: "go on" }, Exit { stand: story.GATE_START, to: world.p3(1.2, 1.2, 1.0), line: "go back" }]
+        world.FURNACE => [Exit { stand: story.BY_STAIRS, to: world.p3(-3.1, 1.2, -11.0), line: "climb stairs" }, Exit { stand: story.FURNACE_START, to: world.p3(0.1, 1.2, 1.0), line: "go back" }]
+        _ => [Exit { stand: story.DOOR, to: world.p3(9.9, 3.9, -18.6), line: "go back" }]
+    }
+}
+
+/// Walking on into a way out takes it.
+fn App.leave_by(mut a: App, dt: f32) {
+    if a.game.dead || a.game.over || a.game.asked != story.Verb.None { a.shove = -1.0; return }
+    for e in if a.loose() { ways_out(a.at_room) } else { exits(a.at_room) } {
+        if a.loose() && a.at_room == world.CAVERN && !a.game.won { continue }
+        let s = if a.loose() { a.pos } else { world.STANDS[e.stand].at }
+        if a.loose() && level(a.pos, e.to) > e.wide || !a.loose() && level(a.pos, s) > 0.42 { continue }
+        let d = world.P3.sub(e.to, s)
+        let l = std.f32.max(level(e.to, s), 0.01)
+        let v = std.f32.max(std.f32.sqrt(a.vx * a.vx + a.vz * a.vz), 0.01)
+        if (a.vx * d.x + a.vz * d.z) / (l * v) < 0.62 { continue }
+        if a.shove < 0.0 { return }
+        a.shove += dt
+        if a.shove > 0.16 { a.shove = -1.0; a.vx = 0.0; a.vz = 0.0; a.run(e.line) }
+        return
+    }
+    a.shove = 0.0
+}
+
+/// What he should be looking at when he comes in at a stand.
+fn outlook(stand: u64) -> world.P3 {
+    match stand {
+        1 => world.p3(-0.25, 1.30, -5.6)
+        3 => world.p3(0.35, 1.35, -9.0)
+        27 => world.p3(0.4, 1.0, -5.2)
+        35 => world.p3(-0.30, 1.35, -8.0)
+        34 => world.p3(0.15, 1.35, -4.0)
+        40 => world.p3(0.75, 1.30, -6.8)
+        39 => world.p3(0.80, 1.20, -6.6)
+        45 => world.p3(-0.30, 1.55, -8.0)
+        44 => world.p3(0.1, 1.25, -4.4)
+        13 | 14 | 15 | 16 => WIZARD
+        _ => world.STANDS[stand].front
+    }
+}
+pub const WIZARD: world.P3 = world.P3 { x: -1.80, y: 2.42, z: -7.2 }
+
+/// Which way to turn from one place to see another.
+fn toward(from: world.P3, to: world.P3) -> (f32, f32) {
+    let d = world.P3.sub(to, from)
+    (world.heading(from, to), std.f32.clamp(std.f32.atan2(d.y, std.f32.max(std.f32.sqrt(d.x * d.x + d.z * d.z), 0.05)), -1.0, 1.0))
+}
+/// Has him look there at once.
+fn App.face_to(mut a: App, p: world.P3) {
+    let (yaw, pitch) = toward(a.pos, p)
+    a.yaw = yaw
+    a.pitch = pitch
+}
+fn turn_by(a: f32, b: f32) -> f32 { let g = b - a; g - std.f32.floor((g + std.f32.PI) / std.f32.TAU) * std.f32.TAU }
+
+/// Along the floor for one frame, sliding past whatever is in the way.
+fn App.glide(mut a: App, dt: f32) {
+    let r = a.at_room
+    let v = std.f32.sqrt(a.vx * a.vx + a.vz * a.vz)
+    let n = (v * dt / 0.03).to_u64() + 1
+    let k = dt / n.to_f32()
+    for _ in 0..n {
+        let p = world.p3(a.pos.x + a.vx * k, a.pos.y, a.pos.z + a.vz * k)
+        if a.grounds[r].room_at(p.x, p.z) < 0.0 {
+            let (nx, nz) = a.grounds[r].away(p.x, p.z)
+            p = a.grounds[r].keep(p)
+            let into = a.vx * nx + a.vz * nz
+            if into < 0.0 { a.vx -= nx * into; a.vz -= nz * into }
+            if a.grounds[r].room_at(p.x, p.z) < -0.01 { p = a.pos; a.vx = 0.0; a.vz = 0.0 }
+        }
+        a.pos = p
+    }
+}
+
+/// His eyes follow the floor, and go down behind the ridge.
+fn App.level_eyes(mut a: App, dt: f32) {
+    if !a.loose() { return }
+    let hide = a.at_room == world.CAVERN && !a.game.won && !a.game.dead && !a.title && a.game.stand == story.COVER
+    a.duck += ((if hide { 1.0f32 } else { 0.0f32 }) - a.duck) * std.f32.min(dt * 5.5, 1.0)
+    let to = a.grounds[a.at_room].floor_at(a.pos.x, a.pos.z) + TALL - DUCK * world.smooth(0.0, 1.0, a.duck) - 0.12 * a.stoop()
+    a.pos.y += (to - a.pos.y) * std.f32.min(dt * 13.0, 1.0)
+    let v = std.f32.sqrt(a.vx * a.vx + a.vz * a.vz) + a.pace
+    a.gait += (std.f32.min(v / 2.2, 1.2) - a.gait) * std.f32.min(dt * 9.0, 1.0)
+}
+
+/// The way over the open floor to one of the places of the story; to hide, to the nearest ice that will do.
+fn App.find_way(mut a: App, to: u64) {
+    let goal = world.STANDS[to].at
+    if to == story.COVER && a.at_room == world.CAVERN {
+        let g = a.grounds[a.at_room]
+        let least: f32 = 1.0e9
+        for i in 0..g.hid.len() {
+            if g.hid[i] == 0 || g.free[i] < 1.0 { continue }
+            let x = i % g.w
+            let z = i / g.w
+            if x < 7 || z < 7 || x + 7 >= g.w || z + 7 >= g.h || g.hid[i - 7] == 0 || g.hid[i + 7] == 0 || g.hid[i - 7 * g.w] == 0 || g.hid[i + 7 * g.w] == 0 { continue }
+            let p = world.p3(g.x0 + (x.to_f32() + 0.5) * CELL, 0.0, g.z0 + (z.to_f32() + 0.5) * CELL)
+            // the nearest to where he is, but rather on the way to the wizard than off to one side
+            let d = level(p, a.pos) + 0.8 * level(p, world.STANDS[story.FACE].at)
+            if d < least { least = d; goal = p }
+        }
+    }
+    a.route_to(goal)
+}
+
+/// Where the thing is that a command is about, if it is here.
+fn App.subject(a: App, line: str) -> Option<world.P3> {
+    let o = story.read(line)
+    // something he has a word for but that is not among these: he answers without turning to the wrong thing
+    if o.thing == story.Thing.None && o.odd != "" { return .None }
+    let found: Option<world.P3> = .None
+    for t in a.game.targets() {
+        let d = story.read(t.doing)
+        let l = story.read(t.look)
+        if d.verb == o.verb && (d.thing == o.thing || o.thing == story.Thing.None) { return .Some(t.at) }
+        if o.thing != story.Thing.None && (l.thing == o.thing || d.thing == o.thing) && found is .None { found = .Some(t.at) }
+    }
+    found
+}
+
+/// Turns his head to whatever a command was about, if there is such a thing here.
+fn App.heed(mut a: App, line: str) {
+    let found = a.subject(line)
+    a.matter = found
+    let .Some(p) = found else { return }
+    // what he is already looking at needs no turn
+    let (yaw, pitch) = toward(a.pos, p)
+    if a.way.len() == 0 && std.f32.abs(turn_by(a.yaw, yaw)) < 0.34 && std.f32.abs(pitch - a.pitch) < 0.30 { return }
+    a.gaze = .Some(p)
+    a.nudge = 0.0
+}
+
+/// Coming in from the terminal, he is looking at whatever was being dealt with there, or at what there is to see from where
+/// he has got to. If nothing has happened since the real view was left, he looks where he did.
+fn App.face(mut a: App) {
+    let p = outlook(a.spot)
+    let new = level(a.pos, a.left) > 0.15
+    if a.gaze is .Some(g) && a.way.len() > 0 { p = g; new = true }
+    let (yaw, pitch) = if new { toward(a.pos, p) } else { (a.yaw, a.pitch) }
+    if a.way.len() == 0 {
+        a.gaze = .None
+        // from behind the ridge there is only one thing to keep an eye on
+        if a.matter is .Some(m) && !(a.at_room == world.CAVERN && a.game.stand == story.COVER) {
+            // where he floated there is only air now
+            let gone = a.at_room == world.CAVERN && a.game.won && level(m, WIZARD) < 0.5
+            let (y, t) = toward(a.pos, if gone { world.p3(m.x, 1.5, m.z) } else { m })
+            let off = turn_by(yaw, y)
+            yaw += off - std.f32.clamp(off, -0.08, 0.08)
+            // low things may stay low in the view: they are on tables
+            pitch = std.f32.clamp(pitch, t - 0.06, t + 0.30)
+        }
+    }
+    a.yaw = turn_by(0.0, yaw)
+    a.pitch = pitch
+}
+
+/// His eyes go where his errand is, until the player takes over.
+fn App.turn(mut a: App, dt: f32) {
+    let .Some(p) = a.gaze else { a.swing = 0.0; return }
+    let (yaw, pitch) = toward(a.pos, p)
+    let gap = turn_by(a.yaw, yaw)
+    let k = std.f32.min(dt * 4.2, 1.0)
+    // a head has weight: it gets going, goes no faster than a person turns round, and slows down before it is there
+    a.swing += (std.f32.clamp(gap * 4.6, -4.0, 4.0) - a.swing) * std.f32.min(dt * 13.0, 1.0)
+    a.yaw += a.swing * dt
+    a.pitch += (pitch - a.pitch) * k
+    if a.way.len() == 0 && std.f32.abs(gap) < 0.03 && std.f32.abs(pitch - a.pitch) < 0.03 { a.gaze = .None }
+}
+
+/// Where the hero stands in each picture: feet, height, and whether he faces right.
+@derive(Copy)
+pub struct Place { x: f32, y: f32, tall: f32, z: f32, flip: bool }
+fn mark(x: f32, y: f32, tall: f32, flip: bool) -> (f32, f32, f32, bool) { (x, y, tall, flip) }
+pub fn place(stand: u64) -> Place {
+    let z = 0.0 - world.STANDS[stand].at.z
+    let p = match stand {
+        1 => mark(153.0, 128.0, 64.0, true), 17 => mark(156.0, 126.5, 61.0, true), 18 => mark(158.0, 124.0, 57.0, true), 19 => mark(124.0, 130.0, 66.0, false), 20 => mark(88.0, 131.0, 66.0, false), 21 => mark(52.0, 131.0, 64.0, false), 22 => mark(47.0, 130.0, 58.0, false)
+        3 => mark(140.0, 128.0, 66.0, true), 23 => mark(160.0, 127.5, 65.5, true), 24 => mark(173.0, 125.0, 64.0, false), 25 => mark(145.0, 115.5, 53.7, false), 26 => mark(113.6, 111.0, 49.0, false), 27 => mark(92.0, 107.5, 45.0, false)
+        4 => mark(240.0, 127.0, 66.0, true), 28 => mark(252.0, 118.0, 56.8, true), 29 => mark(258.0, 111.0, 49.0, true)
+        35 => mark(152.0, 130.0, 69.0, false), 6 => mark(155.0, 129.5, 67.0, false), 30 => mark(151.0, 129.0, 66.5, false), 31 => mark(147.0, 128.5, 65.0, true), 32 => mark(135.6, 120.5, 59.0, false), 33 => mark(132.8, 112.5, 50.5, false), 34 => mark(132.0, 107.0, 44.7, false), 46 => mark(141.3, 124.5, 62.0, true)
+        40 => mark(190.0, 130.0, 68.0, true), 8 => mark(203.0, 128.0, 64.0, true), 36 => mark(208.0, 128.0, 64.0, true), 37 => mark(217.0, 129.0, 65.0, true), 38 => mark(242.0, 129.0, 65.0, true), 39 => mark(286.0, 129.0, 65.0, true)
+        45 => mark(178.0, 130.0, 66.0, false), 10 => mark(190.0, 127.0, 61.0, false), 41 => mark(152.0, 128.0, 62.0, false), 42 => mark(98.0, 127.0, 63.0, false), 43 => mark(60.0, 118.0, 56.0, false), 44 => mark(57.0, 110.0, 48.0, true), 47 => mark(79.0, 122.5, 59.5, false), 48 => mark(58.5, 114.0, 52.0, false), 11 => mark(236.0, 124.0, 60.0, true)
+        13 => mark(300.0, 51.4, 23.0, false), 14 => mark(263.0, 66.0, 29.0, false), 15 => mark(213.0, 77.0, 33.0, false), _ => mark(170.0, 115.4, 52.5, false)
+    }
+    Place { x: p.0, y: p.1, tall: p.2, z, flip: p.3 }
+}
+
+fn blend_place(p: Place, q: Place, k: f32) -> Place {
+    // size follows distance, not time
+    let z = 1.0 / world.mix(1.0 / std.f32.max(p.z, 0.5), 1.0 / std.f32.max(q.z, 0.5), k)
+    Place { x: world.mix(p.x, q.x, k), y: world.mix(p.y, q.y, k), tall: world.mix(p.tall, q.tall, k), z, flip: if k < 0.5 { p.flip } else { q.flip } }
+}
+
+/// Where every post of this room falls in its picture.
+fn App.survey(mut a: App) {
+    a.rails = world.rails(a.at_room)
+    a.marks.clear()
+    let n: u64 = 0
+    for r in a.rails { n = std.num.max(n, std.num.max(r.pa, r.pb) + 1) }
+    for _ in 0..n { a.marks.push(Place { x: 158.0, y: 128.0, tall: 60.0, z: 5.0, flip: false }) }
+    let base: u64 = 0
+    for k in 0..world.STANDS.len() { if world.STANDS[k].room == a.at_room { let p = world.post_of(k); if p < n { a.marks[p] = place(k) }; if k < world.OLD { base += 1 } } }
+    for w in world.WALKS {
+        if world.STANDS[w.a].room != a.at_room { continue }
+        for j in 0..w.steps { a.marks[base + j] = blend_place(place(w.a), place(w.b), (j + 1).to_f32() / (w.steps + 1).to_f32()) }
+        base += w.steps
+    }
+    // the ones added halfway along a walk are halfway in the picture too
+    if a.at_room == world.CAVERN {
+        for i in 1..a.rails.len() {
+            let p = a.rails[i - 1]
+            let q = a.rails[i]
+            if p.pb == q.pa && p.pb >= base { a.marks[p.pb] = blend_place(a.marks[p.pa], a.marks[q.pb], 0.5) }
+        }
+    }
+}
+
+/// Where he is drawn right now.
+fn App.stood(a: App) -> Place {
+    let h = a.here()
+    if h.pa >= a.marks.len() || h.pb >= a.marks.len() { return place(a.spot) }
+    let p = blend_place(a.marks[h.pa], a.marks[h.pb], h.k)
+    if a.way.len() > 0 { let d = a.way[0]; let s = world.P3.sub(d, a.pos); if std.f32.abs(s.x) > 0.05 { p.flip = s.x > 0.0 } } else if a.vx * a.vx > 0.05 { p.flip = a.vx > 0.0 }
+    p
+}

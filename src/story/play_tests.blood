@@ -1,0 +1,528 @@
+/// Whole games, played by typing.
+namespace story
+
+fn lines(mut g: Game, script: [str]) -> str {
+    let heard = ""
+    for l in script {
+        g.out.clear()
+        g.play(l)
+        heard = ""
+        for e in g.out { if e.kind == Kind.Say { heard.push(e.text); heard.push(" ") } }
+    }
+    heard
+}
+fn hears(heard: str, what: str) -> bool { std.text.contains(heard, what) }
+
+test "the long way, gate open: Nell comes home" {
+    let g = begin()
+    lines(mut g, ["knock on pipe", "read letter", "take pod", "look out window", "go out"])
+    assert g.room == world.MOUTH && g.pod && g.warm
+    lines(mut g, ["look at grate", "look at chalk", "enter tunnel"])
+    assert g.room == world.TUNNEL && g.food == 100 && g.gold == 610
+    lines(mut g, ["tap pipe", "read the plan", "go on"])
+    assert g.room == world.GATE
+    assert hears(lines(mut g, ["cut latch"]), "slips between two spokes")
+    assert hears(lines(mut g, ["turn wheel"]), "won't budge")
+    assert hears(lines(mut g, ["warm latch with sword"]), "as cold as the ice")
+    lines(mut g, ["warm latch"])
+    assert g.thawed && !g.warm
+    assert hears(lines(mut g, ["turn wheel"]), "It needs a handle")
+    lines(mut g, ["slip sword through wheel"])
+    assert g.wedged
+    lines(mut g, ["turn it", "look at gate"])
+    assert g.open && !g.wedged
+    lines(mut g, ["go on", "knock on hatch", "examine furnace", "hold pod to crack"])
+    assert g.room == world.FURNACE && g.warm
+    // one of his meals is for those who have had none
+    lines(mut g, ["send food down"])
+    assert g.fed && g.food == 50
+    lines(mut g, ["climb stairs"])
+    assert g.room == world.CAVERN && g.stand == DOOR
+    lines(mut g, ["hide behind ridge", "examine pillar", "listen to pipes", "check pod"])
+    assert g.stand == COVER
+    for _ in 0..320u64 { g.tick(0.1) }
+    assert !g.dead && g.has(P_COVER)
+    assert hears(lines(mut g, ["throw pod"]), "ridge")
+    lines(mut g, ["go to wizard"])
+    assert g.stand == FACE
+    assert hears(lines(mut g, ["melt wizard"]), "What do you want to melt him with ?")
+    assert hears(lines(mut g, ["check pack"]), "a thermal pod, glowing") && g.asked == Verb.Warm
+    lines(mut g, ["thermal pod"])
+    assert g.won && g.room == world.CAVERN && !g.pod
+    assert g.score == TOTAL
+    assert hears(lines(mut g, ["look at wizard"]), "nothing left of him")
+    assert hears(lines(mut g, ["go home"]), "Home. The stove is glowing")
+    assert g.room == world.KITCHEN
+    assert hears(lines(mut g, ["knock on pipe"]), "from the front door")
+    assert hears(lines(mut g, ["open door"]), "Nell")
+    assert g.over
+    // and that is the end of it: there is no way back up to a wizard who is not there
+    for l in ["again", "retry", "go out", "go up the mountain", "melt wizard", "throw pod", ""] { lines(mut g, [l.clone()]); assert g.over && g.won && g.room == world.KITCHEN }
+    assert g.ending().good && hears(g.ending().tally, "1000 points of 1000") && hears(g.ending().found, "21 of 21") && hears(g.ending().missed, "nothing left to find") && g.food == 0
+    lines(mut g, ["restart"])
+    assert g.room == world.KITCHEN && !g.over && !g.won && !g.pod && g.score == 0
+}
+
+test "the shortcut, gate shut: only the kettle answers" {
+    let g = begin()
+    assert hears(lines(mut g, ["go out"]), "Not empty-handed")
+    lines(mut g, ["take thermal pod", "go outside", "enter tunnel", "go on", "go on", "climb stairs"])
+    assert g.gold == 610 && g.room == world.CAVERN
+    assert hears(lines(mut g, ["throw pod at wizard"]), "Too far")
+    assert hears(lines(mut g, ["go to wizard", "throw thermal pod"]), "crashes against iron")
+    assert g.won && !g.open
+    lines(mut g, ["go home"])
+    assert hears(lines(mut g, ["tap pipe"]), "Nell does not answer")
+    assert g.over && !g.ending().good
+    lines(mut g, ["go up the mountain", "melt wizard"])
+    assert g.over
+    // to try again is to go back to before it happened, and it says so
+    lines(mut g, ["again"])
+    assert g.room == world.MOUTH && !g.over && !g.won && g.pod && g.warm && g.gold == 610
+}
+
+test "the wheel, the sword and the turning all in one breath" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "warm latch with pod"])
+    assert hears(lines(mut g, ["turn wheel with sword"]), "excellent crowbar")
+    assert g.open && !g.wedged && g.has(P_LEVER)
+}
+
+test "he has time to read before the scepter flashes, and none after" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "go to wizard"])
+    g.tick(0.1)
+    lines(mut g, ["look at wizard"])
+    let t = g.duel.t
+    for _ in 0..20u64 { g.tick(0.1) }
+    assert g.duel.t == t
+    g.out.clear()
+    for _ in 0..240u64 { g.tick(0.1) }
+    assert g.dead
+}
+
+test "what he is told to do in front of the wizard is what the game is about" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out"])
+    // the sword has been spoken of before anything needs it
+    let told = false
+    for e in g.out { if hears(e.text, "sword") { told = true } }
+    assert told
+    lines(mut g, ["enter tunnel", "go on", "go on", "climb stairs", "turns", "go to wizard"])
+    assert g.goal() == "Defeat the wizard" && g.ideas()[0] == "fight wizard"
+    assert hears(lines(mut g, ["fight wizard"]), "What do you want to fight him with ?")
+    // both are offered, and nothing says which
+    assert g.ideas()[0] == "the sword" && g.ideas()[1] == "the pod"
+    lines(mut g, ["the pod"])
+    assert g.won
+}
+
+test "the sword is there to be tried on him, and trying it is fatal" {
+    for how in ["the sword", "fight wizard with sword", "use sword on wizard", "hit him with the sword", "stab wizard with sword", "swing sword", "use sword", "cut wizard"] {
+        let g = begin()
+        lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "go to wizard", "fight wizard"])
+        let said = lines(mut g, [how.clone()])
+        // some of these name no sword, and are asked about it
+        if g.asked == Verb.Attack { said = lines(mut g, ["sword"]) }
+        assert g.dead && !g.won && g.deaths == 1 && g.struck
+        assert hears(said, "STILL COLD") && hears(said, "several million years")
+        // he is put back at the door with everything he had, and knows better
+        lines(mut g, ["again"])
+        assert !g.dead && g.stand == DOOR && g.pod && g.warm && !g.wedged
+        lines(mut g, ["go to wizard"])
+        assert hears(g.goal(), "Steel is no use")
+        lines(mut g, ["help"])
+        lines(mut g, ["fight wizard", "the pod"])
+        assert g.won
+    }
+}
+
+test "the sword does not reach him from across the cavern, and the ice does not mind it" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "turns"])
+    assert hears(lines(mut g, ["fight wizard with sword"]), "Too far") && !g.dead
+    lines(mut g, ["hide"])
+    assert hears(lines(mut g, ["attack wizard"]), "Not from behind here") && !g.dead && g.asked == Verb.None
+    assert hears(lines(mut g, ["hit pillar with sword"]), "a chip out of the ice") && !g.dead
+}
+
+test "a dark pod does not make the sword any better" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "warm latch with pod", "go on", "climb stairs", "go to wizard", "fight wizard"])
+    assert hears(lines(mut g, ["the pod"]), "dark") && !g.dead && !g.won
+    lines(mut g, ["fight wizard", "the sword"])
+    assert g.dead && !g.won
+}
+
+test "nothing is melted with a sword" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "go to wizard"])
+    assert hears(lines(mut g, ["melt wizard with sword"]), "something hot")
+    lines(mut g, ["melt wizard"])
+    assert g.asked == Verb.Warm
+    for s in g.ideas() { assert !hears(s, "sword") }
+    assert hears(lines(mut g, ["the sword"]), "something hot") && !g.won
+    assert hears(lines(mut g, ["pay dwarfs"]), "no use for gold")
+}
+
+test "waiting is fatal, one keystroke undoes it, and the pack comes back" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "go to wizard"])
+    for _ in 0..260u64 { g.tick(0.1) }
+    assert g.dead && g.deaths == 1
+    lines(mut g, [""])
+    assert !g.dead && g.stand == DOOR && g.pod && g.warm
+    lines(mut g, ["go back"])
+    assert g.room == world.FURNACE
+    lines(mut g, ["go to gate"])
+    assert g.room == world.GATE
+}
+
+test "the doorway is safe and so is turn-based play while you think" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs"])
+    for _ in 0..900u64 { g.tick(0.1) }
+    assert !g.dead
+    lines(mut g, ["turns", "go to wizard"])
+    for _ in 0..900u64 { g.tick(0.1) }
+    assert !g.dead
+    lines(mut g, ["wait", "wait", "wait", "wait", "wait", "wait", "wait"])
+    assert g.dead
+}
+
+test "a cold pod sends you back for heat" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "warm latch with pod", "go on", "climb stairs", "go to wizard"])
+    assert hears(lines(mut g, ["throw pod"]), "dark")
+    assert !g.won
+}
+
+test "every idea offered is understood" {
+    let g = begin()
+    for k in 0..60u64 {
+        if g.over { g = begin() }
+        let all = g.ideas()
+        let pick = all[(k * 7 + k / 3) % all.len()].clone()
+        let said = lines(mut g, [pick])
+        assert !hears(said, "don't know how")
+        for t in g.targets() { assert !(read(t.doing).verb == Verb.None) ; assert read(t.look).verb == Verb.Look || read(t.look).verb == Verb.Read || read(t.look).verb == Verb.Listen }
+    }
+}
+
+test "there is always a goal, and what it asks for can be done from where he is sent" {
+    let g = begin()
+    for l in ["knock on pipe", "read letter", "take pod", "go out", "look at grate", "enter tunnel", "take plan", "go on", "look at gate", "warm latch with pod", "turn wheel", "put sword through wheel", "turn wheel", "go on", "hold pod to crack", "climb stairs", "go to wizard", "throw pod", "go home", "knock on pipe"] {
+        assert g.goal() != ""
+        if g.reach(l) is .Some(n) { assert world.STANDS[n].room == g.room; g.stand = n }
+        let before = g.goal()
+        g.play(l)
+        assert g.goal() != before || g.room == world.MOUTH || g.room == world.CAVERN || g.room == world.GATE
+    }
+    assert g.goal() == "Answer the front door"
+}
+
+test "the pod is only ever thrown at him when that is what was meant" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "turns", "go to wizard"])
+    assert g.stand == FACE
+    for l in ["give gold to wizard", "touch wizard", "warm pod", "fill pod", "throw pod into crack", "use pod on pipe", "look at crack", "kick pillar", "throw gold at wizard", "throw bread", "throw me", "push pillar", "use ice", "use sword on pillar", "hold wizard"] { let c = g.clone(); lines(mut c, [l.clone()]); assert !c.won && c.pod && c.stand == FACE }
+    assert hears(lines(mut g, ["look at crack"]), "the old furnace")
+    lines(mut g, ["throw pod at wizard"])
+    assert g.won
+    assert hears(lines(mut g, ["look at crack"]), "firelight")
+}
+
+test "the pod can be thrown in as few words as anyone cares to use" {
+    for l in ["throw it at him", "throw at him", "throw pod", "throw at wizard", "melt wizard with pod"] {
+        let g = begin()
+        lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "turns", "go to wizard", l.clone()])
+        assert g.won
+    }
+    // asked what, he may say so in a word
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "turns", "go to wizard", "throw"])
+    assert !g.won
+    lines(mut g, ["the pod"])
+    assert g.won
+}
+
+test "no is no, however he puts it, and looking is only looking" {
+    for l in ["no", "leave", "exit", "get out", "go outside", "look at gold"] {
+        let g = begin()
+        lines(mut g, ["take pod", "go out", "take lift", l.clone()])
+        assert !g.dead && g.gold == 610
+    }
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on"])
+    for l in ["use sword on hatch", "put gold in chute", "give sword to nell"] { let c = g.clone(); lines(mut c, [l.clone()]); assert !c.fed && c.food == g.food }
+    assert hears(lines(mut g, ["put pod in chute"]), "meant for the wizard")
+    lines(mut g, ["send food down"])
+    assert g.fed
+}
+
+test "talking to someone who is not there is not knocking" {
+    let g = begin()
+    lines(mut g, ["talk to wizard", "talk to nell"])
+    assert !g.has(P_KNOCK)
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on"])
+    assert hears(lines(mut g, ["turn off lantern"]), "Leave it burning")
+    lines(mut g, ["go on", "talk to wizard"])
+    assert !g.has(P_HATCH)
+}
+
+/// What an answer looks like when nobody thought of the question.
+fn vague(said: str) -> bool {
+    for l in ["You see no", "You can't see it", "don't know how", "Nothing comes of it", "It is not clear", "Not here.", "That would be a waste", "You can't see what good"] { if hears(said, l) { return true } }
+    said == ""
+}
+
+test "everything that can be pointed at has something to say, all the way through" {
+    let g = begin()
+    let tried: u64 = 0
+    let bad = ""
+    for l in ["knock on pipe", "take pod", "go out", "enter tunnel", "take plan", "go on", "warm latch with pod", "turn wheel", "put sword through wheel", "turn wheel", "go on", "hold pod to crack", "climb stairs", "hide", "go to wizard", "throw pod", "go home"] {
+        for t in g.targets() {
+            for what in [t.look.clone(), t.doing.clone()] {
+                let c = g.clone()
+                let said = lines(mut c, [what.clone()])
+                tried += 1
+                // walking off somewhere needs no words
+                if vague(said) && c.room == g.room && !c.over { bad.push("[${g.room}: ${what}: ${said}] ") }
+            }
+        }
+        g.play(l)
+    }
+    assert bad == ""
+    assert tried > 150
+}
+
+test "looking at something never takes him anywhere, or ends anything" {
+    let bad = ""
+    for shut in [false, true] {
+        let g = begin()
+        let way: Vec<str> = if shut { ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "turns", "throw pod", "go to wizard", "throw pod", "look", "go home", "look", "knock on pipe"] } else { ["take pod", "go out", "enter tunnel", "take plan", "go on", "warm latch with pod", "put sword through wheel", "turn wheel", "go on", "hold pod to crack", "climb stairs", "turns", "go to wizard", "throw pod", "go home", "look at window"] }
+        for l in way {
+            g.play(l)
+            if g.over { break }
+            for what in ["furnace", "door", "stairs", "lift", "gate", "wheel", "hatch", "tunnel", "nell", "pipe", "crack", "pillar", "wizard", "window", "pod", "letter", "plan", "sword", "lantern", "coat", "kettle", "floor", "roof"] {
+                let c = g.clone()
+                lines(mut c, ["look at $what"])
+                if c.room != g.room || c.over != g.over || c.won != g.won || c.dead != g.dead || c.pod != g.pod { bad.push("[${g.room} after $l: look at $what] ") }
+            }
+        }
+    }
+    assert bad == ""
+}
+
+test "the lift is quick, and kills him, and he gets his gold back" {
+    for how in ["yes", "pay fare", "get in lift"] {
+        let g = begin()
+        lines(mut g, ["take pod", "go out"])
+        // he was told
+        assert hears(lines(mut g.clone(), ["look at lift"]), "creaks")
+        assert hears(lines(mut g, ["ride lift"]), "creaks") && g.asked == Verb.Pay
+        let said = lines(mut g, [how.clone()])
+        if g.asked == Verb.Pay { said = lines(mut g, ["yes"]) }
+        assert g.dead && g.falls == 1 && g.deaths == 0 && g.gold == 210 && g.room == world.MOUTH && !g.won
+        assert hears(said, "cable snaps") && hears(said, "NO REFUNDS")
+        let film = false
+        for e in g.out { if e.kind == Kind.Film { assert e.text == "fall"; film = true }; if e.kind == Kind.Die { assert film } }
+        assert film
+        // back on his feet at the foot of it, with everything he had, and knowing better
+        lines(mut g, [""])
+        assert !g.dead && g.room == world.MOUTH && g.gold == 610 && g.food == 150 && g.pod && g.warm
+        assert hears(g.goal(), "by the tunnel")
+        for i in g.ideas() { assert !hears(i, "lift") }
+        // it is there to be tried again, and is no better for it
+        lines(mut g, ["ride lift", "yes"])
+        assert g.dead && g.falls == 2
+        lines(mut g, ["again", "enter tunnel", "go on", "go on", "climb stairs"])
+        assert !g.dead && g.room == world.CAVERN && g.gold == 610
+        // and what kills him next puts him back where that happened
+        lines(mut g, ["fight wizard with sword", "go to wizard", "fight wizard", "sword"])
+        assert g.dead
+        lines(mut g, ["again"])
+        assert g.room == world.CAVERN && g.gold == 610
+        lines(mut g, ["go to wizard", "throw pod"])
+        assert g.won && hears(g.ending().found, "frozen once, dropped twice")
+    }
+}
+
+test "every point is announced, with what it was for" {
+    let g = begin()
+    let sum: u64 = 0
+    let paid: u64 = 0
+    for l in ["knock on pipe", "read letter", "take pod", "look out window", "go out", "look at grate", "look at chalk", "enter tunnel", "knock on pipe", "take plan", "go on", "look at gate", "warm latch with pod", "put sword through wheel", "turn wheel", "go on", "knock on hatch", "look at furnace", "hold pod to crack", "send food down", "climb stairs", "turns", "go to wizard", "throw pod", "go home"] {
+        g.out.clear()
+        g.play(l)
+        for e in g.out {
+            if !(e.kind == Kind.Note) { continue }
+            let at = e.text.find("|") ?? 0
+            assert at > 0 && e.text.len() - at > 5
+            let n = std.num.parse_u64(e.text[1..e.text.find(" ") ?? 1]) catch { _ => 0u64 }
+            assert n > 0
+            if hears(e.text, "points") { assert e.text.starts_with("+"); sum += n } else { assert hears(e.text, "-1 meal"); paid += 1 }
+        }
+        assert sum == g.score
+        assert g.food + paid * 50 == 150
+    }
+    assert paid == 3 && sum > 700
+}
+
+test "he can always ask how he is doing, and how many are left where he is" {
+    let g = begin()
+    assert hears(lines(mut g, ["score"]), "0 of 1000 points") && hears(lines(mut g, ["score"]), "3 more to find in this place")
+    lines(mut g, ["knock on pipe"])
+    assert hears(lines(mut g, ["score"]), "25 of 1000") && hears(lines(mut g, ["points"]), "2 more to find in this place")
+    lines(mut g, ["read letter"])
+    assert hears(lines(mut g, ["score"]), "one more to find in this place")
+    lines(mut g, ["take pod"])
+    assert hears(lines(mut g, ["score"]), "nothing left to find")
+}
+
+test "food is for walking, and for sharing, and never leaves him unable to get home" {
+    let g = begin()
+    assert hears(lines(mut g, ["food"]), "three meals")
+    assert hears(lines(mut g, ["eat"]), "three meals") && g.food == 150
+    lines(mut g, ["take pod", "go out", "enter tunnel"])
+    assert g.food == 100
+    // in and out again is not another walk
+    lines(mut g, ["go back", "enter tunnel"])
+    assert g.food == 100
+    lines(mut g, ["go on", "go on"])
+    for l in ["put bread in chute", "drop food down chute", "give food to nell", "send dinner down", "feed miners", "use chute"] { let c = g.clone(); lines(mut c, [l.clone()]); assert c.fed && c.food == 50 && c.has(P_FED) }
+    lines(mut g, ["send food down", "send food down", "eat food"])
+    assert g.food == 50
+    lines(mut g, ["climb stairs", "turns", "go to wizard", "throw pod", "go home"])
+    assert g.food == 0
+}
+
+test "once he is gone, there is a way down, and what is asked is what is answered" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "turns"])
+    lines(mut g, ["go to wizard", "throw pod"])
+    assert g.won && !g.open
+    assert hears(lines(mut g, ["look at furnace"]), "roaring")
+    assert hears(lines(mut g, ["go to gate"]), "waterfall")
+    assert hears(lines(mut g, ["go to furnace"]), "waterfall")
+    assert hears(lines(mut g, ["knock on pipe"]), "You knock")
+    assert g.room == world.CAVERN
+    let c = g.clone()
+    lines(mut c, ["take lift"])
+    assert c.room == world.KITCHEN
+    lines(mut g, ["go home"])
+    assert g.room == world.KITCHEN
+    assert !hears(lines(mut g, ["look at nell"]), "up that mountain")
+}
+
+test "the gate answers for what is done to it" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "take plan", "go on"])
+    assert hears(lines(mut g, ["kick gate"]), "Three tons")
+    assert hears(lines(mut g, ["close gate"]), "shut already")
+    // going off to fill the pod again and coming back does not freeze the latch again
+    lines(mut g, ["warm latch with pod", "go on", "fill pod"])
+    assert hears(lines(mut g, ["go back"]), "hangs free")
+    assert g.goal() == "Open the floodgate: the wheel needs a handle"
+    lines(mut g, ["put sword through wheel", "turn wheel"])
+    assert g.open
+    assert hears(lines(mut g, ["close gate"]), "jammed open")
+    lines(mut g, ["go on"])
+    assert hears(lines(mut g, ["turn off lantern"]), "no lantern")
+    assert hears(lines(mut g, ["go left"]), "a foot of ice")
+}
+
+test "nothing in a film goes by faster than it can be read" {
+    for film in ["knocks", "throw", "kettle", "water", "door", "fall"] {
+        let before: f32 = 0.0
+        for c in captions(film) {
+            assert c.from >= before
+            assert c.to - c.from >= 1.0 + c.text.len().to_f32() / 15.0
+            before = c.to
+        }
+    }
+}
+
+test "the music can be turned off, and stays off" {
+    let g = begin()
+    assert !g.hushed
+    lines(mut g, ["music"])
+    assert g.hushed
+    lines(mut g, ["music off"])
+    assert g.hushed
+    lines(mut g, ["restart"])
+    assert g.hushed
+    lines(mut g, ["turn on the music"])
+    assert !g.hushed
+    lines(mut g, ["stop the music"])
+    assert g.hushed
+    lines(mut g, ["unmute"])
+    assert !g.hushed
+}
+
+test "the stairs go up only once, and down again" {
+    for l in ["climb stairs", "go upstairs", "climb", "up", "u", "climb up the stairs", "ascend stairs"] {
+        let g = begin()
+        lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "turns"])
+        let said = lines(mut g, [l.clone()])
+        assert g.room == world.CAVERN
+        if l != "climb" { assert hears(said, "all the stairs there are") }
+    }
+    for l in ["go down stairs", "climb down the stairs", "take stairs", "go back", "d", "go downstairs"] {
+        let g = begin()
+        lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "turns", l.clone()])
+        assert g.room == world.FURNACE
+    }
+}
+
+test "he does not keep anybody waiting who is waiting for him" {
+    for l in ["hide", "go to wizard"] {
+        let g = begin()
+        lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", l.clone()])
+        assert g.room == world.CAVERN && !g.turns
+        // once he has had time to read, the first flash comes soon, and the third not at once
+        let n = 0u64
+        while g.duel.phase != Phase.Charge && n < 200 { g.tick(0.1) ; n += 1 }
+        assert n > 15 && n < 80
+        n = 0
+        while g.duel.phase != Phase.Bolt && n < 200 { g.tick(0.1) ; n += 1 }
+        assert n > 45 && n < 80
+        // and then there is time enough to walk up and be asked, and to answer
+        if l == "hide" {
+            for _ in 0..6u64 { g.tick(0.1) }
+            assert !g.dead && g.duel.phase == Phase.Calm
+            for _ in 0..60u64 { g.tick(0.1) }
+            assert g.duel.phase == Phase.Calm
+        }
+    }
+}
+
+test "what is suggested is what has not been done" {
+    let g = begin()
+    lines(mut g, ["knock on pipe", "read letter", "take pod", "go out", "look at grate"])
+    assert g.ideas()[0] == "look at marks"
+    lines(mut g, ["enter tunnel", "take plan", "knock on pipe", "go on", "go on", "knock on hatch"])
+    assert g.ideas()[0] == "send food down" && hears(g.goal(), "Send the crew a meal")
+    lines(mut g, ["send food down"])
+    for i in g.ideas() { assert !hears(i, "knock on hatch") && !hears(i, "send food") }
+    assert g.goal() == "Climb the stairs to the wizard"
+}
+
+test "everything can still be found on the second try" {
+    let g = begin()
+    lines(mut g, ["take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "turns", "go to wizard", "throw pod", "go home", "knock on pipe"])
+    assert g.over && !g.open
+    let said = lines(mut g, ["again"])
+    assert g.room == world.MOUTH && g.unread() && hears(said, "in your pocket") && g.ideas()[0] == "read letter"
+    assert hears(lines(mut g, ["read letter"]), "where the water goes") && !g.unread() && g.score == 60
+    lines(mut g, ["look at grate", "look at marks", "enter tunnel", "take plan", "knock on pipe", "go on", "look at gate", "warm latch", "put sword in wheel", "turn wheel", "go on"])
+    assert hears(lines(mut g, ["look at furnace", "knock on hatch", "send food down", "fill pod", "look at pod"]), "mountain's own fire")
+    lines(mut g, ["climb stairs", "hide", "look at pillar", "listen to pipe", "check pod"])
+    for _ in 0..12u64 { lines(mut g, ["wait"]) }
+    lines(mut g, ["go to wizard", "throw pod"])
+    assert g.won && g.score == TOTAL
+    // and who read it the first time knows it by heart
+    g = begin()
+    lines(mut g, ["read letter", "take pod", "go out", "enter tunnel", "go on", "go on", "climb stairs", "turns", "go to wizard", "throw pod", "go home", "knock on pipe", "again"])
+    assert !g.unread() && g.score == 60 && hears(lines(mut g, ["read letter"]), "by heart")
+}

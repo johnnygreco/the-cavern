@@ -1,0 +1,124 @@
+/// Fitting pictures into characters. A cell can show two colours, in a pattern two dots wide and four high.
+namespace term
+
+/// The terminal's four inks and their quieter cousins, as the page has them.
+const INK: [u32; 8] = [0xe8102c, 0x55ffff, 0xff55ff, 0xffffff, 0xa8b4b6, 0x000000, 0x2f8b91, 0xcc62cc]
+const DOT: [u32; 4] = [0x000000, 0x55ffff, 0xff55ff, 0xffffff]
+
+@inline
+fn glyph(g: terminal.Glyphs, mask: u32) -> u32 { if g is .Octant { terminal.octant_char(mask.to_u8()) } else { terminal.quadrant_char(mask.to_u8()) } }
+
+/// The words of the game, where it put them. `under` keeps the picture that is already there.
+pub fn Sheet.words(mut s: Sheet, cells: Vec<u32>, under: bool) {
+    for i in 0..std.num.min(cells.len(), s.ch.len()) {
+        let v = cells[i]
+        if v == 0 { continue }
+        let ch = v & 0x1fffff
+        let fg = INK[((v >> 21) & 7).to_u64()]
+        let b = (v >> 24) & 7
+        if under && b == 0 && s.bg[i] != BARE {
+            s.bg[i] = if s.ch[i] == 0x20 { dim(s.bg[i]) } else { dim(half(s.fg[i], s.bg[i])) }
+        } else { s.bg[i] = if b == 0 { BARE } else { INK[b.to_u64()] } }
+        s.ch[i] = if ch == 0 { 0x20 } else { ch }
+        s.fg[i] = fg
+    }
+}
+
+/// The picture's dots, `scale` of them to a dot of the cell each way.
+pub fn Sheet.picture(mut s: Sheet, dots: Vec<u8>, px: u64, py: u64, pw: u64, ph: u64, scale: u64, g: terminal.Glyphs) {
+    let whole = g is .Octant
+    // without octants a cell has two dots down, not four, and each stands for twice as many
+    let down = if whole { 4u64 } else { 2u64 }
+    let tall = if whole { scale } else { scale * 2 }
+    for r in 0..ph { for c in 0..pw {
+        let inks: [u8; 8] = [0; 8]
+        let count: [u32; 4] = [0; 4]
+        for j in 0..down { for i in 0..2u64 {
+            let n: [u32; 4] = [0; 4]
+            let x0 = (c * 2 + i) * scale
+            let y0 = (r * down + j) * tall
+            for y in y0..std.num.min(y0 + tall, tui.HIGH) { for x in x0..std.num.min(x0 + scale, tui.WIDE) { n[dots[y * tui.WIDE + x].to_u64() & 3] += 1 } }
+            let best: u64 = 0
+            for k in 1..4u64 { if n[k] > n[best] { best = k } }
+            let next: u64 = if best == 0 { 1 } else { 0 }
+            for k in 0..4u64 { if k != best && n[k] > n[next] { next = k } }
+            // a tint made of two inks stays a tint when it is made smaller; past the edge there is no ink at all
+            let ink = if scale > 1 || !whole { if n[next] > 0 && n[next] * 5 >= n[best] * 3 && (c * 2 + i + r * down + j) % 2 == 1 { next } else { best } } else { best }
+            inks[j * 2 + i] = ink.to_u8()
+            count[ink] += 1
+        } }
+        let a: u64 = 0
+        for k in 1..4u64 { if count[k] > count[a] { a = k } }
+        let b: u64 = if a == 0 { 1 } else { 0 }
+        for k in 0..4u64 { if k != a && count[k] > count[b] { b = k } }
+        let mask: u32 = 0
+        for q in 0..down * 2 {
+            let ink = inks[q].to_u64()
+            // a third ink goes with whichever of the two is lighter, black with the darker
+            let on = if ink == b { true } else if ink == a { false } else { (ink != 0) == (b != 0) }
+            if on { mask = mask | (if whole { 1u32 << q.to_u32() } else { 5u32 << ((q / 2) * 4 + q % 2).to_u32() }) }
+        }
+        if count[b] == 0 { s.put(px + c, py + r, 0x20, 0xffffff, if a == 0 { BARE } else { DOT[a] }) } else { s.put(px + c, py + r, glyph(g, mask), DOT[b], if a == 0 { BARE } else { DOT[a] }) }
+    } }
+}
+
+/// Writes on a sheet of paper in the picture, in the terminal's own letters.
+pub fn Sheet.write(mut s: Sheet, all: Vec<tui.Words>, px: u64, py: u64, pw: u64, ph: u64, scale: u64) {
+    for n in all {
+        let x0 = px + n.x.to_u64() / (scale * 2)
+        let x1 = std.num.min(px + n.right.to_u64() / (scale * 2), px + pw)
+        // on a wide sheet, lines no longer than anyone would write, in the middle of it
+        let y0 = py + (n.y.to_u64() + 3) / (scale * 4)
+        let spare = if n.long && x1 > x0 + 60 { x1 - x0 - 60 } else { 0u64 }
+        if spare > 8 { x0 += spare / 2; x1 = x0 + 60; y0 += ph / 8 }
+        let lines: Vec<str> = [""]
+        for w in std.text.split_whitespace(n.text) {
+            let i = lines.len() - 1
+            if lines[i] == "" { lines[i] = w.clone() } else if x0 + lines[i].len() + 1 + w.len() <= x1 { lines[i] = "${lines[i]} $w" } else { lines.push(w.clone()) }
+        }
+        // a line between the lines, if the paper is long enough for that
+        let step = if n.long && y0 + lines.len() * 2 + 3 <= py + ph { 2u64 } else { 1u64 }
+        for i in 0..lines.len() { let y = y0 + i * step; if y >= py + ph { break } ; for j in 0..lines[i].len() { s.put(x0 + j, y, lines[i].byte(j).to_u32(), DOT[n.ink.to_u64()], DOT[3]) } }
+    }
+}
+
+/// A true-colour picture two pixels wide and four high to the cell.
+@overflow(wrap)
+pub fn Sheet.photo(mut s: Sheet, px: Vec<u32>, wide: u64, g: terminal.Glyphs) {
+    let whole = g is .Octant
+    let down = if whole { 4u64 } else { 2u64 }
+    for r in 0..s.rows { for c in 0..s.cols {
+        let red: [u32; 8] = [0; 8]
+        let green: [u32; 8] = [0; 8]
+        let blue: [u32; 8] = [0; 8]
+        let lo: [u32; 3] = [255; 3]
+        let hi: [u32; 3] = [0; 3]
+        for j in 0..down { for i in 0..2u64 {
+            let q = j * 2 + i
+            let v = px[(r * 4 + (if whole { j } else { j * 2 })) * wide + c * 2 + i]
+            let a = [v & 255, (v >> 8) & 255, (v >> 16) & 255]
+            if !whole { let w = px[(r * 4 + j * 2 + 1) * wide + c * 2 + i]; a = [(a[0] + (w & 255)) / 2, (a[1] + ((w >> 8) & 255)) / 2, (a[2] + ((w >> 16) & 255)) / 2] }
+            red[q] = a[0]
+            green[q] = a[1]
+            blue[q] = a[2]
+            for k in 0..3u64 { if a[k] < lo[k] { lo[k] = a[k] }; if a[k] > hi[k] { hi[k] = a[k] } }
+        } }
+        // split along whichever colour varies most
+        let k: u64 = if hi[1] - lo[1] >= hi[0] - lo[0] && hi[1] - lo[1] >= hi[2] - lo[2] { 1 } else if hi[0] - lo[0] >= hi[2] - lo[2] { 0 } else { 2 }
+        let mid = (hi[k] + lo[k]) / 2
+        let flat = hi[k] - lo[k] < 5
+        let mask: u32 = 0
+        let up: [u32; 4] = [0; 4]
+        let dn: [u32; 4] = [0; 4]
+        for q in 0..down * 2 {
+            let v = if k == 0 { red[q] } else if k == 1 { green[q] } else { blue[q] }
+            if v > mid && !flat {
+                mask = mask | (if whole { 1u32 << q.to_u32() } else { 5u32 << ((q / 2) * 4 + q % 2).to_u32() })
+                up = [up[0] + red[q], up[1] + green[q], up[2] + blue[q], up[3] + 1]
+            } else { dn = [dn[0] + red[q], dn[1] + green[q], dn[2] + blue[q], dn[3] + 1] }
+        }
+        let n = std.num.max(dn[3], 1)
+        let back = ((dn[0] / n) << 16) | ((dn[1] / n) << 8) | (dn[2] / n)
+        if mask == 0 { s.put(c, r, 0x20, 0xffffff, back) } else { let m = up[3]; s.put(c, r, glyph(g, mask), ((up[0] / m) << 16) | ((up[1] / m) << 8) | (up[2] / m), back) }
+    } }
+}

@@ -1,0 +1,160 @@
+/// What Nell left on paper, as pen strokes: her letter, and her plan of the drains. Both views draw them.
+namespace world
+
+/// `ink` is 0 for ink, 1 for water, 2 for red pencil. The sheet is 1024 by 732.
+@derive(Copy)
+pub struct Stroke { pub ax: f32, pub ay: f32, pub bx: f32, pub by: f32, pub wide: f32, pub ink: u8 }
+
+pub const LETTER: u64 = 1
+pub const PLAN: u64 = 2
+pub const SHEET_W: f32 = 1024.0
+pub const SHEET_H: f32 = 732.0
+
+fn scrawl(k: f32) -> f32 { let s = std.f32.sin(k * 127.1 + 3.7) * 43758.547; s - std.f32.floor(s) }
+
+/// Nell's hand: every letter as points on a grid six wide and ten tall, a bar where the pen is lifted. The line is at 7.
+fn glyph(c: u8) -> str {
+    match c {
+        'a' => "43231416273746434547", 'b' => "1017374644331415", 'c' => "432314162747", 'd' => "4047271614234344", 'e' => "15454433231416274746", 'f' => "40302127|0343", 'g' => "43231415264644|43483919", 'h' => "1017|14334447", 'i' => "2327|2121"
+        'j' => "33382919|3131", 'k' => "1017|431547", 'l' => "202637", 'm' => "0307|04132427|24435457", 'n' => "1317|14334447", 'o' => "231416273746443323", 'p' => "1319|143344463717", 'q' => "4349|4323141627", 'r' => "1317|152343", 's' => "4323142535463717"
+        't' => "21263747|1343", 'u' => "1316273746|4347", 'v' => "132743", 'w' => "0317243753", 'W' => "0017233750", 'x' => "1347|4317", 'y' => "1327|4319", 'z' => "13431747"
+        'E' => "50000757|0343", 'T' => "0050|2027", 'H' => "0007|5057|0353", 'B' => "0007374644330300|0030414233", 'N' => "07005750", 'I' => "2027", 'O' => "2011163747515020", ',' => "2718", '.' => "2627", '\'' => "2021", '-' => "1545"
+        _ => ""
+    }
+}
+
+/// Writes `text` from `left`, breaking lines at `right`. Answers where the next line would go.
+fn script(mut v: Vec<Stroke>, ink: u8, left: f32, right: f32, top: f32, unit: f32, gap: f32, text: str) -> f32 {
+    let x = left
+    let y = top
+    let k: f32 = top
+    for w in std.text.split_whitespace(text) {
+        let long: f32 = 0.0
+        for b in std.bytes.of_str(w) { long += advance(b) * unit }
+        if x > left && x + long > right { x = left + 6.0 * scrawl(k); y += gap }
+        for b in std.bytes.of_str(w) {
+            k += 1.0
+            let g = glyph(b)
+            let lift = (scrawl(k) - 0.5) * unit * 0.7
+            let i: u64 = 0
+            let last: Option<(f32, f32)> = .None
+            while i < g.len() {
+                if g.byte(i) == '|' { last = .None; i += 1; continue }
+                let gx = (g.byte(i) - 48).to_f32() + 0.35 * (scrawl(k * 3.1 + i.to_f32()) - 0.5)
+                let gy = (g.byte(i + 1) - 48).to_f32() + 0.35 * (scrawl(k * 7.7 + i.to_f32()) - 0.5)
+                let px = x + (gx + (7.0 - gy) * 0.17) * unit
+                let py = y + gy * unit + lift
+                if last is .Some(q) { v.push(Stroke { ax: q.0, ay: q.1, bx: px, by: py, wide: unit * 0.72, ink }) }
+                last = .Some((px, py))
+                i += 2
+            }
+            x += advance(b) * unit
+        }
+        x += 3.6 * unit
+    }
+    y + gap
+}
+fn advance(b: u8) -> f32 { match b { 'i' | 'l' | 'j' | '\'' | 'I' => 3.6, '.' | ',' => 3.2, 'm' | 'w' | 'T' | 'H' | 'N' => 6.6, 'f' | 't' | 'r' => 4.7, _ => 5.4 } }
+
+fn line(mut v: Vec<Stroke>, ink: u8, wide: f32, pts: [f32]) {
+    let i: u64 = 0
+    while i + 3 < pts.len() { v.push(Stroke { ax: pts[i], ay: pts[i + 1], bx: pts[i + 2], by: pts[i + 3], wide, ink }); i += 2 }
+}
+fn ring(mut v: Vec<Stroke>, ink: u8, wide: f32, cx: f32, cy: f32, r: f32) {
+    for i in 0..20u64 {
+        let a = i.to_f32() / 20.0 * std.f32.TAU
+        let b = (i.to_f32() + 1.0) / 20.0 * std.f32.TAU
+        v.push(Stroke { ax: cx + std.f32.cos(a) * r, ay: cy + std.f32.sin(a) * r, bx: cx + std.f32.cos(b) * r, by: cy + std.f32.sin(b) * r, wide, ink })
+    }
+}
+/// A drop shaped arrow head at the end of a line.
+fn head(mut v: Vec<Stroke>, ink: u8, wide: f32, x: f32, y: f32, dx: f32, dy: f32) {
+    line(mut v, ink, wide, [x - dx - dy * 0.6, y - dy + dx * 0.6, x, y, x - dx + dy * 0.6, y - dy - dx * 0.6])
+}
+/// Capitals, for labels.
+fn letters(mut v: Vec<Stroke>, ink: u8, wide: f32, x: f32, y: f32, h: f32, text: str) {
+    let at = x
+    let w = h * 0.56
+    for i in 0..text.len() {
+        let s: Vec<f32> = match text.byte(i) {
+            'A' => [0.0, 1.0, 0.5, 0.0, 1.0, 1.0, 9.0, 0.0, 0.22, 0.62, 0.78, 0.62], 'E' => [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 9.0, 0.0, 0.0, 0.5, 0.8, 0.5], 'G' => [1.0, 0.15, 0.6, 0.0, 0.1, 0.25, 0.0, 0.7, 0.4, 1.0, 1.0, 0.85, 1.0, 0.55, 0.6, 0.55]
+            'H' => [0.0, 0.0, 0.0, 1.0, 9.0, 0.0, 1.0, 0.0, 1.0, 1.0, 9.0, 0.0, 0.0, 0.5, 1.0, 0.5], 'I' => [0.5, 0.0, 0.5, 1.0], 'L' => [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 'M' => [0.0, 1.0, 0.05, 0.0, 0.5, 0.6, 0.95, 0.0, 1.0, 1.0], 'N' => [0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]
+            'O' => [0.5, 0.0, 0.05, 0.3, 0.05, 0.7, 0.5, 1.0, 0.95, 0.7, 0.95, 0.3, 0.5, 0.0], 'P' => [0.0, 1.0, 0.0, 0.0, 0.9, 0.1, 0.9, 0.45, 0.0, 0.55], 'S' => [0.95, 0.1, 0.4, 0.0, 0.05, 0.25, 0.9, 0.7, 0.6, 1.0, 0.0, 0.88], 'T' => [0.0, 0.0, 1.0, 0.0, 9.0, 0.0, 0.5, 0.0, 0.5, 1.0]
+            'U' => [0.0, 0.0, 0.05, 0.8, 0.5, 1.0, 0.95, 0.8, 1.0, 0.0], 'W' => [0.0, 0.0, 0.25, 1.0, 0.5, 0.35, 0.75, 1.0, 1.0, 0.0], 'R' => [0.0, 1.0, 0.0, 0.0, 0.9, 0.1, 0.9, 0.42, 0.0, 0.52, 0.95, 1.0], 'D' => [0.0, 0.0, 0.0, 1.0, 0.7, 0.9, 0.95, 0.5, 0.7, 0.1, 0.0, 0.0], 'K' => [0.0, 0.0, 0.0, 1.0, 9.0, 0.0, 0.9, 0.0, 0.0, 0.55, 0.95, 1.0]
+            _ => []
+        }
+        let j: u64 = 0
+        while j + 3 < s.len() {
+            if s[j] > 8.0 { j += 2; continue }
+            if s[j + 2] < 8.0 { v.push(Stroke { ax: at + s[j] * w, ay: y + s[j + 1] * h, bx: at + s[j + 2] * w, by: y + s[j + 3] * h, wide, ink }) }
+            j += 2
+        }
+        at += w * 1.36
+    }
+}
+
+/// Her letter, up to her name.
+pub const NELL_WROTE: str = "We mended the furnace. Every time we light it, the wizard upstairs starts to drip, and comes down and blows it out. He is made of ice. Bring your thermal pod. He can't blow out a fire that is sealed in brass. But before you melt anything, look where the water goes. Three knocks means it's me."
+
+/// Something written on a sheet: where it begins, where its lines have to end, and how tall it is if it is a label in capitals.
+pub struct Note { pub x: f32, pub y: f32, pub right: f32, pub tall: f32 = 0.0, pub ink: u8 = 0, pub text: str }
+pub fn notes(sheet: u64) -> Vec<Note> {
+    if sheet == LETTER {
+        return [
+            Note { x: 84.0, y: 66.0, right: 950.0, text: NELL_WROTE.clone() }
+            Note { x: 800.0, y: 592.0, right: 950.0, tall: 68.0, text: "N" }
+        ]
+    }
+    [
+        Note { x: 560.0, y: 250.0, right: 800.0, tall: 46.0, ink: 2, text: "OPEN" }
+        Note { x: 838.0, y: 280.0, right: 1000.0, tall: 40.0, text: "MILL" }
+        Note { x: 250.0, y: 430.0, right: 460.0, tall: 46.0, ink: 2, text: "SHUT" }
+        Note { x: 616.0, y: 614.0, right: 800.0, tall: 44.0, text: "US" }
+        Note { x: 640.0, y: 404.0, right: 970.0, text: "when he melts, it all comes down here" }
+    ]
+}
+
+/// A sheet as it is, drawing and words alike, in pen strokes.
+pub fn strokes(sheet: u64) -> Vec<Stroke> {
+    let v = drawing(sheet)
+    for n in notes(sheet) { if n.tall > 0.0 { letters(mut v, n.ink, if n.tall > 45.0 { 7.0 } else { 6.0 }, n.x, n.y, n.tall, n.text) } else { let _ = script(mut v, n.ink, n.x, n.right, n.y, 4.5, 54.0, n.text) } }
+    v
+}
+/// Only what is drawn on it.
+pub fn drawing(sheet: u64) -> Vec<Stroke> {
+    let v: Vec<Stroke> = []
+    if sheet == LETTER {
+        // three strokes and an N
+        for i in 0..3u64 { line(mut v, 2, 7.0, [660.0 + i.to_f32() * 34.0, 596.0, 668.0 + i.to_f32() * 34.0, 660.0]) }
+        return v
+    }
+    // the pillar, dripping
+    line(mut v, 0, 6.0, [120.0, 250.0, 150.0, 110.0, 230.0, 104.0, 268.0, 250.0, 90.0, 252.0, 310.0, 252.0])
+    for i in 0..4u64 { let x = 150.0 + i.to_f32() * 26.0; line(mut v, 1, 6.0, [x, 134.0 + 14.0 * scrawl(i.to_f32()), x + 2.0, 196.0 + 26.0 * scrawl(i.to_f32() + 4.0)]) }
+    // water down to the gate
+    line(mut v, 1, 9.0, [195.0, 262.0, 210.0, 350.0, 330.0, 364.0, 462.0, 372.0])
+    // the gate and its wheel
+    line(mut v, 2, 13.0, [490.0, 290.0, 490.0, 450.0])
+    ring(mut v, 2, 7.0, 490.0, 226.0, 34.0)
+    line(mut v, 2, 5.0, [490.0, 194.0, 490.0, 286.0])
+    line(mut v, 2, 5.0, [457.0, 226.0, 523.0, 226.0])
+    // open: away to the millpond
+    line(mut v, 1, 9.0, [515.0, 372.0, 640.0, 366.0, 760.0, 326.0, 820.0, 262.0])
+    head(mut v, 1, 9.0, 820.0, 262.0, 15.0, -22.0)
+    ring(mut v, 1, 7.0, 890.0, 190.0, 62.0)
+    for i in 0..4u64 { let a = i.to_f32() * 0.7854; line(mut v, 0, 5.0, [890.0 - std.f32.cos(a) * 40.0, 190.0 - std.f32.sin(a) * 40.0, 890.0 + std.f32.cos(a) * 40.0, 190.0 + std.f32.sin(a) * 40.0]) }
+    // shut: down into the lower works
+    for i in 0..5u64 { let f = i.to_f32(); line(mut v, 1, 9.0, [462.0, 396.0 + f * 36.0, 462.0, 416.0 + f * 36.0]) }
+    head(mut v, 1, 9.0, 462.0, 584.0, 0.0, 24.0)
+    line(mut v, 0, 6.0, [330.0, 596.0, 590.0, 596.0])
+    line(mut v, 0, 6.0, [330.0, 676.0, 590.0, 676.0])
+    for i in 0..5u64 { let f = i.to_f32(); line(mut v, 0, 5.0, [350.0 + f * 55.0, 596.0, 350.0 + f * 55.0, 676.0]) }
+    // small people in the lower works
+    for i in 0..4u64 {
+        let x = 378.0 + i.to_f32() * 55.0
+        ring(mut v, 2, 6.0, x, 624.0, 7.0)
+        line(mut v, 2, 5.0, [x, 632.0, x, 660.0])
+        line(mut v, 2, 5.0, [x - 10.0, 644.0, x + 10.0, 644.0])
+    }
+    v
+}

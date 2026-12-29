@@ -1,0 +1,119 @@
+/// The words over the real view, written with the terminal's own letters.
+namespace term
+
+const ROSE: u32 = 0xff7aff
+const PALE: u32 = 0xffffff
+const SOFT: u32 = 0xc8d2d4
+
+pub struct Hud {
+    pub says: Vec<str> = []
+    pub fade: f32 = 0.0
+    pub aim: str = ""
+    pub line: str = ""
+    pub asking: bool = false
+    pub left: Vec<str> = []
+    pub right: Vec<str> = []
+    pub tips: f32 = 0.0
+    begun: bool = false
+    pub knocks: u64 = 0
+    pub knock_t: f32 = 9.0
+    /// Seconds since the wizard's bolt landed, or less than nothing.
+    pub frozen: f32 = -1.0
+    pub over: bool = false
+    /// What he is trying to do, what a film says, what is said between places, and what is being asked.
+    pub goal: str = ""
+    pub cap: str = ""
+    pub card: str = ""
+    pub asks: str = ""
+    /// What he has just gained or paid, and what for.
+    pub note: str = ""
+}
+
+/// How things stand: in numbers, of which the first says whether he has begun and the last whether it is over, and then in words.
+pub fn Hud.pack(mut h: Hud, p: str) {
+    h.left.clear()
+    h.right.clear()
+    let i: u64 = 0
+    for s in std.text.split(p, "|") {
+        if i == 0 {
+            let begun = !s.starts_with("0")
+            if begun && !h.begun { h.tips = 9.0 }
+            h.begun = begun
+            h.over = s.ends_with("1")
+        } else if s != "" { if i < 3 { h.right.push(s.clone()) } else { h.left.push(s.clone()) } }
+        i += 1
+    }
+}
+
+fn Sheet.middle(mut s: Sheet, row: u64, text: str, fg: u32) {
+    let n = std.text.char_count(text)
+    let from = if s.cols > n { (s.cols - n) / 2 } else { 0u64 }
+    s.over(from, row, text, fg)
+}
+
+/// Words in the middle of the screen, broken into lines, the last of them on row `last` or centred on it.
+fn Sheet.passage(mut s: Sheet, last: u64, centred: bool, text: str) {
+    if text == "" || s.cols < 12 { return }
+    let lines = app.wrap(text, std.num.min(s.cols - 8, 64))
+    let n = lines.len()
+    let top = if centred { last - std.num.min(n / 2, last) } else { last + 1 - std.num.min(n, last + 1) }
+    for i in 0..n { s.middle(top + i, " ${lines[i]} ", PALE) }
+}
+
+/// What a film is saying.
+pub fn Hud.under(h: Hud, mut s: Sheet) { if s.rows > 3 { s.passage(s.rows - 2, false, h.cap) } }
+
+pub fn Hud.draw(mut h: Hud, mut s: Sheet, dt: f32, mouse: bool) {
+    if h.frozen >= 0.0 { h.frozen += dt }
+    // words that ask for something stay until it is done
+    if h.frozen < 0.0 && !h.over { h.fade -= dt }
+    h.tips -= dt
+    h.knock_t += dt
+    if s.rows < 8 || s.cols < 12 { return }
+    if h.card != "" { s.passage(s.rows / 2, true, h.card); return }
+    let low = s.rows - 2
+    if h.goal != "" && h.frozen < 0.0 && !h.over {
+        let lines = app.wrap(h.goal, std.num.min(s.cols - 8, 44))
+        for i in 0..lines.len() { s.over(if i == 0 { 2u64 } else { 4u64 }, 1 + i, if i == 0 { "\u{25c6} ${lines[0]}" } else { lines[i].clone() }, PALE) }
+    }
+    for i in 0..h.left.len() { s.over(2, low + 1 - h.left.len() + i, h.left[i], if h.left[i].ends_with("warm") { 0xffb2a0 } else { SOFT }) }
+    for i in 0..h.right.len() { let n = std.text.char_count(h.right[i]); if s.cols > n + 2 { s.over(s.cols - n - 2, low + 1 - h.right.len() + i, h.right[i], SOFT) } }
+    if h.note != "" {
+        let at = h.note.find("|") ?? h.note.len()
+        let much = " ${h.note[..at]} "
+        let why = if at < h.note.len() { " ${h.note[at + 1..]} " } else { "" }
+        let n = std.text.char_count(much)
+        let k = std.text.char_count(why)
+        if s.cols > n + 2 { s.over(s.cols - n - 2, 1, much, ROSE) }
+        if s.cols > k + 2 { s.over(s.cols - k - 2, 2, why, PALE) }
+    }
+    if !h.begun { s.middle(std.num.min(s.rows / 4, low), " enter begin   tab back to the page ", SOFT) } else if h.tips > 0.0 && h.frozen < 0.0 { s.middle(std.num.min(s.rows / 4, low), if mouse { " w a s d walk   mouse look   click use   q look at   / type   tab back to the page " } else { " w a s d walk   arrows look   e use   q look at   / type   tab back to the page " }, SOFT) }
+    if h.frozen < 0.0 && (!mouse || h.aim != "") { s.over(s.cols / 2, s.rows / 2, if h.aim != "" { "\u{25cf}" } else { "\u{00b7}" }, if h.aim != "" { ROSE } else { SOFT }) }
+    if h.aim != "" && h.frozen < 0.0 && !h.over {
+        let parts: Vec<str> = []
+        for p in std.text.split(h.aim, "|") { parts.push(p.clone()) }
+        if parts.len() > 2 { s.middle(s.rows / 2 + 2, if parts[1] == parts[2] { "e ${parts[1]}" } else { "e ${parts[1]}   q ${parts[2]}" }, PALE) }
+    }
+    // between the corners when there is room, above them when there is not
+    let narrow = s.cols < 116
+    let base = low - (if narrow { std.num.min(h.left.len() + (if h.asking { 2u64 } else { 1u64 }), s.rows / 3) } else if h.asking { 3u64 } else { 1u64 })
+    if h.frozen > 1.8 { s.middle(low + 1, " press any key to try again ", PALE) }
+    if h.fade > 0.0 && (h.frozen < 0.0 || h.frozen > 0.6) {
+        let lines: Vec<str> = []
+        let wide = if narrow { std.num.min(std.num.max(s.cols, 20) - 6, 74) } else { std.num.min(s.cols - 52, 74) }
+        for t in h.says { for l in app.wrap(t, wide) { lines.push(l.clone()) } }
+        let n = std.num.min(lines.len(), s.rows / 3)
+        let skip = lines.len() - n
+        for i in 0..n { s.middle(base - n + i, " ${lines[skip + i]} ", PALE) }
+    }
+    if h.knock_t < h.knocks.to_f32() * 0.36 + 0.2 {
+        let now = (h.knock_t / 0.36).to_u64()
+        for i in 0..h.knocks { if i <= now && h.knock_t - i.to_f32() * 0.36 < 0.5 { s.over(s.cols / 2 - h.knocks + i * 2, base, "\u{25cf}", PALE) } }
+    }
+    if h.asks != "" && !h.asking && h.frozen < 0.0 {
+        let at = h.asks.find("|") ?? h.asks.len()
+        let two = if at < h.asks.len() { h.asks[at + 1..].clone() } else { "" }
+        s.middle(low, if h.asks == "yes|no" { " y yes   n no " } else { " 1 ${h.asks[..at]}   2 $two " }, ROSE)
+    }
+    if h.asking { s.middle(low - 1, " > ${std.text.upper(h.line)}\u{2588} ", ROSE) }
+}

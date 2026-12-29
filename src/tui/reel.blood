@@ -1,0 +1,526 @@
+/// The films, as the terminal tells them. Not the photographed ones squeezed into four colours, which nobody can make out, but
+/// drawn: the same people and the same rooms as in its pictures, seen from close to. They keep the same time, so that whoever
+/// changes to the other view in the middle of one is at the same place in it, and every sound has its flash.
+namespace tui
+
+const PI: f32 = 3.14159265
+
+/// Twelve drawings to the second.
+pub const DRAWN: f32 = 12.0
+
+/// How many seconds each one lasts.
+pub fn reel_long(name: str) -> f32 { match name { "knocks" => 34.6, "throw" => 10.8, "water" => 7.0, "fall" => 10.4, _ => 8.0 } }
+
+/// One drawing. `me` is the hero, where the room's own picture has him.
+pub fn reel(mut p: Page, name: str, t: f32, me: Hero) {
+    p.wipe()
+    p.flat = true
+    p.lens = Lens {}
+    match name {
+        "knocks" => opening(mut p, t, me)
+        "throw" => thrown(mut p, t, me)
+        "kettle" => unheard(mut p, t, me)
+        "water" => away(mut p, t)
+        "fall" => plummet(mut p, t)
+        _ => arrival(mut p, t)
+    }
+    p.lens = Lens {}
+    p.flat = false
+}
+
+/// Looks at `cx, cy` from close to, without ever showing where the picture ends.
+fn Page.look(mut p: Page, cx: f32, cy: f32, s: f32) {
+    p.lens = Lens { s, x: std.f32.clamp(158.5 - cx * s, 317.0 - 317.0 * s, 0.0), y: std.f32.clamp(65.0 - cy * s, 130.0 - 130.0 * s, 0.0) }
+}
+fn go(a: f32, b: f32, t: f32) -> f32 { world.smooth(a, b, t) }
+
+/// Sound, as it is seen: three broken rings that run outward, one after another.
+fn rings(mut p: Page, x: f32, y: f32, since: f32, r: f32) {
+    for i in 0..3u64 {
+        let q = since - i.to_f32() * 0.36
+        if q < 0.0 || q > 0.42 { continue }
+        for k in 0..2u64 {
+            let far = r * (0.35 + q * 2.6) + k.to_f32() * r * 0.36
+            for j in 0..20u64 {
+                if (j + k) % 2 == 1 && q > 0.09 { continue }
+                let a = (j.to_f32() + 0.1) / 20.0 * PI * 2.0
+                let b = (j.to_f32() + 0.9) / 20.0 * PI * 2.0
+                p.line(x + std.f32.cos(a) * far, y + std.f32.sin(a) * far * 0.83, x + std.f32.cos(b) * far, y + std.f32.sin(b) * far * 0.83, .White, 1.0, 1.0)
+            }
+        }
+    }
+}
+/// How hard something is shaking from three knocks that began at `at`.
+fn jolt(t: f32, at: f32) -> f32 {
+    let s: f32 = 0.0
+    for i in 0..3u64 { let q = t - at - i.to_f32() * 0.36; if q >= 0.0 && q < 0.20 { s += std.f32.cos(q * 60.0) * (1.0 - q * 5.0) } }
+    s
+}
+
+/// Light, as it is seen: a star of short strokes round something.
+fn shine(mut p: Page, x: f32, y: f32, from: f32, to: f32, n: u64, turn: f32, tone: Tone) {
+    for i in 0..n {
+        let a = i.to_f32() / n.to_f32() * PI * 2.0 + turn
+        let k = if i % 2 == 0 { to } else { from + (to - from) * 0.55 }
+        p.line(x + std.f32.cos(a) * from, y + std.f32.sin(a) * from * 0.83, x + std.f32.cos(a) * k, y + std.f32.sin(a) * k * 0.83, tone, 1.0, 1.0)
+    }
+}
+
+/// A piece of something round and long, from `a` to `b` along it and `h` to either side.
+fn length_of(mut p: Page, at_: world.P3, k: f32, c: f32, s: f32, a: f32, b: f32, h: f32, tone: Tone) {
+    let q: [f32; 8] = [
+        at_.x + (a * c + h * s) * k, at_.y + (a * s - h * c) * k * 0.86, at_.x + (b * c + h * s) * k, at_.y + (b * s - h * c) * k * 0.86
+        at_.x + (b * c - h * s) * k, at_.y + (b * s + h * c) * k * 0.86, at_.x + (a * c - h * s) * k, at_.y + (a * s + h * c) * k * 0.86
+    ]
+    p.poly(q[..], tone, at(1.0))
+}
+
+/// The thermal pod from close to: brass at both ends, a cage, a ring to carry it by, and the fire in the glass.
+fn pod(mut p: Page, x: f32, y: f32, k: f32, turn: f32, beat: f32) {
+    let c = std.f32.cos(turn)
+    let s = std.f32.sin(turn)
+    let o = world.p3(x, y, 0.0)
+    // the ring
+    p.disc(x - 12.4 * c * k, y - 12.4 * s * k * 0.86, 2.9 * k, 2.5 * k, .Black, 1.0)
+    p.disc(x - 12.4 * c * k, y - 12.4 * s * k * 0.86, 2.2 * k, 1.9 * k, .White, 1.0)
+    p.disc(x - 12.4 * c * k, y - 12.4 * s * k * 0.86, 1.2 * k, 1.0 * k, .Black, 1.0)
+    // an outline, then brass, then glass
+    length_of(mut p, o, k, c, s, -8.6, 8.6, 5.4, .Black)
+    for e in [-8.4f32, 8.4] { p.disc(x + e * c * k, y + e * s * k * 0.86, 3.4 * k, 4.6 * k, .Black, 1.0); p.disc(x + e * c * k, y + e * s * k * 0.86, 2.6 * k, 3.7 * k, .Cyan, 1.0) }
+    length_of(mut p, o, k, c, s, -8.6, 8.6, 4.5, .Cyan)
+    length_of(mut p, o, k, c, s, -5.0, 5.0, 4.5, .Pink)
+    length_of(mut p, o, k, c, s, -4.2, 4.2, 2.6 + 0.8 * beat, .Blush)
+    length_of(mut p, o, k, c, s, -3.4, 3.4, 1.1 + 0.9 * beat, .White)
+    for e in [-5.4f32, 5.4] { length_of(mut p, o, k, c, s, e - 0.7, e + 0.7, 5.0, .White) }
+    for e in [-1.7f32, 1.7] { length_of(mut p, o, k, c, s, e - 0.35, e + 0.35, 4.6, .Black) }
+}
+
+/// Northern lights: curtains that hang in the sky and sway.
+fn aurora(mut p: Page, t: f32) {
+    for b in 0..3u64 {
+        let k = b.to_f32()
+        for i in 0..80u64 {
+            let x = i.to_f32() * 4.0 + 1.0
+            let on = std.f32.sin(x * 0.021 + k * 2.1 + t * 0.35) + 0.5 * std.f32.sin(x * 0.047 - t * 0.5 + k)
+            if on < 0.15 { continue }
+            let y = 9.0 + k * 12.0 + 6.0 * std.f32.sin(x * 0.031 + t * 0.6 + k * 1.7)
+            let h = 5.0 + 13.0 * on * (0.6 + 0.4 * std.f32.sin(x * 0.19 + t * 2.0))
+            p.line(x, y, x + 1.5, y + h, if b == 1 { Tone.Rose } else { Tone.Teal }, 60.0, 60.0)
+            p.line(x + 1.0, y, x + 2.5, y + h * 0.8, if b == 1 { Tone.Rose } else { Tone.Teal }, 60.0, 60.0)
+        }
+    }
+}
+
+// ---- the opening --------------------------------------------------------------------------------
+
+fn opening(mut p: Page, t: f32, me: Hero) {
+    if t < 10.6 { valley(mut p, t) } else if t < 19.6 { below(mut p, t - 10.6) } else { waiting(mut p, t - 19.6, me) }
+}
+
+/// The mountain cut open: the furnace in it, and the pipes that go from there to every stove in the valley. Then it goes out.
+fn valley(mut p: Page, t: f32) {
+    let out: f32 = 6.6
+    let k = go(0.0, 10.6, t)
+    p.look(170.0, 72.0, 1.0 + 0.10 * k)
+    sky(mut p, t)
+    aurora(mut p, t)
+    peak(mut p, 226.0, 16.0, 116.0, 250.0, 60.0)
+    p.poly([0.0, 113.0, 50.0, 111.5, 110.0, 113.0, 160.0, 111.0, 176.0, 104.0, 230.0, 100.0, 317.0, 104.0, 317.0, 131.0, 0.0, 131.0], .White, at(30.0))
+    p.line(0.0, 113.0, 50.0, 111.5, .Cyan, 29.0, 29.0)
+    p.line(50.0, 111.5, 110.0, 113.0, .Cyan, 29.0, 29.0)
+    p.line(110.0, 113.0, 160.0, 111.0, .Cyan, 29.0, 29.0)
+    // the hollow in it
+    let cave: [f32; 22] = [176.0, 112.0, 179.0, 88.0, 190.0, 72.0, 206.0, 64.0, 226.0, 61.0, 246.0, 66.0, 260.0, 78.0, 268.0, 94.0, 270.0, 112.0, 246.0, 116.0, 196.0, 116.0]
+    p.poly(cave[..], .Black, at(28.0))
+    p.path(cave[..], .Cyan, 27.9, true)
+    for i in 0..9u64 { let x = 190.0 + i.to_f32() * 8.6; let y = 64.0 + std.f32.abs(x - 226.0) * (x - 226.0) * 0.004 * (if x > 226.0 { 1.0f32 } else { -1.0 }) + 2.0; p.poly([x - 2.4, y, x + 2.4, y, x, y + 6.0 + 5.0 * quick(i * 3)], .Frost, at(27.8)) }
+    let lit = t < out
+    // the furnace: bricks, a round mouth, a chimney
+    let fx: f32 = 224.0
+    p.poly([fx - 20.0, 112.0, fx - 20.0, 88.0, fx - 12.0, 82.0, fx + 12.0, 82.0, fx + 20.0, 88.0, fx + 20.0, 112.0], .White, at(27.0))
+    for r in 0..6u64 { let y = 86.0 + r.to_f32() * 4.6; p.line(fx - 19.0, y, fx + 19.0, y, .Black, 26.9, 26.9); for i in 0..6u64 { let x = fx - 18.0 + i.to_f32() * 7.0 + (r % 2).to_f32() * 3.5; if x < fx + 19.0 { p.line(x, y, x, y + 4.0, .Black, 26.9, 26.9) } } }
+    p.poly([fx - 5.0, 83.0, fx - 5.0, 70.0, fx + 5.0, 70.0, fx + 5.0, 83.0], .White, at(26.9))
+    p.disc(fx, 101.0, 12.0, 10.0, .Black, 26.8)
+    p.poly([fx - 12.0, 101.0, fx + 12.0, 101.0, fx + 12.0, 112.0, fx - 12.0, 112.0], .Black, at(26.8))
+    if lit {
+        for i in 0..7u64 {
+            let x = fx - 9.0 + i.to_f32() * 3.0
+            let h = 7.0 + 8.0 * (0.5 + 0.5 * std.f32.sin(t * (9.0 + i.to_f32()) + i.to_f32() * 2.4))
+            p.poly([x - 3.2, 111.5, x + 3.2, 111.5, x + 0.6 * std.f32.sin(t * 13.0 + i.to_f32()), 111.5 - h], if i % 2 == 0 { Tone.Pink } else { Tone.Blush }, at(26.7))
+        }
+        shine(mut p, fx, 100.0, 24.0, 31.0 + 2.0 * std.f32.sin(t * 9.0), 18, 0.1, .Pink)
+    } else {
+        for i in 0..5u64 { p.disc(fx - 8.0 + i.to_f32() * 4.0, 109.6, 2.6, 2.0, if i % 2 == 0 { Tone.Teal } else { Tone.Dusk }, 26.7) }
+        // a cold breath from above, and that was that
+        let q = (t - out) / 1.1
+        if q < 1.0 { for i in 0..16u64 { let a = quick(i * 3); let y = 60.0 + (q * 1.4 - a * 0.4) * 50.0; if y > 62.0 && y < 110.0 { let x = fx - 13.0 + 26.0 * quick(i * 7); p.line(x, y - 9.0, x + 2.0 * std.f32.sin(y * 0.2), y, if i % 2 == 0 { Tone.White } else { Tone.Cyan }, 26.5, 26.5) } } }
+        // smoke, as after a candle
+        for i in 0..7u64 { let u = std.f32.fract(t * 0.35 + i.to_f32() / 7.0); p.disc(fx + 4.0 * std.f32.sin(u * 6.0 + i.to_f32()), 98.0 - u * 26.0, 1.0 + 2.4 * u, 0.9 + 2.0 * u, if u > 0.5 { Tone.Dusk } else { Tone.Teal }, 26.4) }
+    }
+    // one pipe to each house, under the snow, and what runs along it
+    let where: [(f32, f32, f32); 5] = [(19.0, 114.0, 1.0), (52.0, 113.0, 0.9), (84.0, 114.0, 1.06), (117.0, 114.0, 0.92), (147.0, 113.0, 0.84)]
+    p.line(18.0, 125.0, fx - 26.0, 125.0, .Black, 26.0, 26.0)
+    p.line(18.0, 122.0, fx - 26.0, 122.0, .Black, 26.0, 26.0)
+    p.line(fx - 26.0, 122.0, fx - 19.0, 109.0, .Cyan, 26.0, 26.0)
+    p.line(fx - 26.0, 125.0, fx - 15.0, 111.0, .Cyan, 26.0, 26.0)
+    for i in 0..5u64 {
+        let h = where[i]
+        for o in 0..2u64 { let x = h.0 - 1.0 + o.to_f32() * 3.0; p.line(x, h.1, x, 122.0, .Black, 26.0, 26.0) }
+        // the furthest goes cold last
+        let warm = t < out + 0.45 + (4 - i).to_f32() * 0.45
+        house(mut p, h.0, h.1, h.2, warm, t, i * 3 + 1)
+    }
+    for i in 0..13u64 {
+        let q = std.f32.fract(t * 0.42 + i.to_f32() / 13.0)
+        // what was on its way when the fire went out still gets there
+        if t - q / 0.42 > out { continue }
+        let x = fx - 26.0 - q * 178.0
+        p.poly([x - 4.0, 122.6, x + 3.0, 122.6, x + 3.0, 125.0, x - 4.0, 125.0], .Pink, at(25.0))
+    }
+}
+
+/// Far down in the rock: Nell, the crew, and the pipe she is knocking on.
+fn below(mut p: Page, t: f32) {
+    let k = go(0.0, 9.0, t)
+    p.look(168.0, 74.0, 1.0 + 0.14 * k)
+    p.poly([0.0, 0.0, 317.0, 0.0, 317.0, 130.0, 0.0, 130.0], .Dusk, at(12.0))
+    // the hollow they are in
+    p.poly([14.0, 131.0, 20.0, 92.0, 12.0, 60.0, 34.0, 38.0, 62.0, 30.0, 104.0, 18.0, 160.0, 14.0, 222.0, 17.0, 262.0, 28.0, 290.0, 50.0, 300.0, 84.0, 294.0, 131.0], .Black, at(11.0))
+    p.path([14.0, 131.0, 20.0, 92.0, 12.0, 60.0, 34.0, 38.0, 62.0, 30.0, 104.0, 18.0, 160.0, 14.0, 222.0, 17.0, 262.0, 28.0, 290.0, 50.0, 300.0, 84.0, 294.0, 131.0], .Cyan, 10.9, false)
+    for i in 0..13u64 { let x = 40.0 + i.to_f32() * 19.0; let y = 15.0 + std.f32.abs(x - 158.0) * std.f32.abs(x - 158.0) * 0.0014; let h = 9.0 + 15.0 * quick(i * 5 + 2); p.poly([x - 4.0, y, x + 4.0, y, x + 0.6, y + h], if i % 3 == 1 { Tone.Cyan } else { Tone.Frost }, at(10.8)) }
+    p.poly([14.0, 131.0, 17.0, 112.0, 90.0, 108.0, 200.0, 110.0, 296.0, 113.0, 294.0, 131.0], .Teal, at(10.0))
+    p.line(17.0, 112.0, 90.0, 108.0, .Cyan, 9.9, 9.9)
+    p.line(90.0, 108.0, 296.0, 113.0, .Cyan, 9.9, 9.9)
+    // the pipe: up from the floor, and away through the roof to somebody's kitchen
+    // twice, with a long wait for an answer in between
+    let at_pipe = if t < 4.9 { 2.4f32 } else { 6.4 }
+    let s = jolt(t, at_pipe)
+    let px = 206.0 + s * 1.2
+    p.poly([px - 7.5, 0.0, px + 7.5, 0.0, px + 7.5, 113.0, px - 7.5, 113.0], .Black, at(9.0))
+    p.poly([px - 6.0, 0.0, px + 6.0, 0.0, px + 6.0, 112.0, px - 6.0, 112.0], .Cyan, at(8.9))
+    p.poly([px - 4.0, 0.0, px - 1.6, 0.0, px - 1.6, 112.0, px - 4.0, 112.0], .White, at(8.8))
+    for y in [26.0f32, 98.0] { p.poly([px - 9.0, y, px + 9.0, y, px + 9.0, y + 4.0, px - 9.0, y + 4.0], .White, at(8.7)); p.poly([px - 9.0, y + 4.0, px + 9.0, y + 4.0, px + 9.0, y + 5.2, px - 9.0, y + 5.2], .Black, at(8.7)) }
+    // the crew round the lantern
+    let home = p.lens
+    let bob = std.f32.sin(t * 2.0) * 0.6
+    guest(mut p, 58.0, 62.0 + bob, 1.05, 8.6)
+    guest(mut p, 118.0, 63.0 - bob, 1.0, 8.6)
+    guest(mut p, 244.0, 62.0 + bob * 0.5, 1.08, 8.6)
+    guest(mut p, 268.0, 70.0 - bob, 1.0, 8.4)
+    guest(mut p, 34.0, 72.0 - bob * 0.5, 0.96, 8.4)
+    p.poly([82.0, 104.0, 88.0, 98.0, 94.0, 104.0], .White, at(8.0))
+    p.poly([83.0, 104.0, 93.0, 104.0, 93.0, 116.0, 83.0, 116.0], .Black, at(8.0))
+    p.path([83.0, 104.0, 93.0, 104.0, 93.0, 116.0, 83.0, 116.0], .White, 7.9, true)
+    p.disc(88.0, 110.4, 2.6, 4.0 + 0.6 * std.f32.sin(t * 15.0), .Pink, 7.8)
+    p.disc(88.0, 111.6, 1.2, 2.0, .White, 7.7)
+    shine(mut p, 88.0, 109.0, 13.0, 19.0 + 1.4 * std.f32.sin(t * 11.0), 14, 0.2, .Pink)
+    // Nell, with a hammer: three times
+    let swing: f32 = 0.0
+    for i in 0..3u64 { let q = t - at_pipe - i.to_f32() * 0.36; if q > -0.20 && q <= 0.0 { swing = 1.0 - (q + 0.20) * 5.0 } else if q > 0.0 && q < 0.16 { swing = q * 6.0 } }
+    if t < at_pipe - 0.20 { swing = go(at_pipe - 1.4, at_pipe - 0.7, t) }
+    let u = 1.16
+    p.lens = home.put(41.0, 127.0, 172.0, 122.0, u, 1.0)
+    let dx = 5.0 - 5.6 * swing
+    let dy = 3.6 - 9.0 * swing
+    nell(mut p, dx, dy, false)
+    // from her hand to the pipe
+    let hx = 51.4 + dx * 1.2
+    let hy = 80.4 + dy * 1.1
+    let a = 0.0 - 0.10 - 1.0 * swing
+    let ex = hx + std.f32.cos(a) * 10.0
+    let ey = hy + std.f32.sin(a) * 9.0
+    p.stroke(hx, hy, ex, ey, 1.5, 1.5, .White, 5.0)
+    let nx = std.f32.sin(a) * 3.6
+    let ny = std.f32.cos(a) * 3.4
+    p.stroke(ex + nx, ey - ny, ex - nx, ey + ny, 4.0, 4.0, .Pink, 4.9)
+    p.lens = home
+    rings(mut p, 199.0, 70.0, t - at_pipe, 26.0)
+}
+
+/// Home: the pod on the table, and then the pipe.
+fn waiting(mut p: Page, t: f32, me: Hero) {
+    let it = world.project(world.p3(-0.79, 0.845, -3.72))
+    let pipe = world.project(world.p3(world.PIPE_X, 1.42, -5.3))
+    let near = go(3.8, 6.2, t)
+    let over = go(9.2, 10.3, t)
+    let back = go(12.2, 14.4, t)
+    let hit: f32 = 10.6
+    let s = world.mix(world.mix(1.35, 4.6, near), 3.0, over)
+    let cx = world.mix(world.mix((it.x + me.x) * 0.5, it.x, near), pipe.x, over)
+    let cy = world.mix(world.mix(74.0, it.y, near), pipe.y, over)
+    p.look(world.mix(cx, 158.5, back), world.mix(cy, 65.0, back) + jolt(t, hit) * 0.3, world.mix(s, 1.0, back))
+    // from here on it is the picture he is about to walk about in
+    let same = back >= 1.0
+    kitchen(mut p, Scene { room: world.KITCHEN, pod_here: same })
+    // it is brighter than anything else in the house
+    let beat = 0.5 + 0.5 * std.f32.sin(t * 5.0)
+    let k = world.mix(0.92, 0.80, near)
+    if !same {
+        p.disc(it.x + 1.0, it.y + 5.0, 13.0, 2.4, .Black, 3.0)
+        shine(mut p, it.x, it.y - 0.6, 13.5, 17.0 + 2.0 * beat, 16, 0.2, .Pink)
+        pod(mut p, it.x, it.y - 0.6, k, -0.10, beat)
+    }
+    // the dial on the pipe jumps, and falls back
+    let j = std.f32.abs(jolt(t, hit))
+    if t > 9.0 && !same {
+        p.disc(pipe.x, pipe.y, 5.6, 4.7, .Black, 2.0)
+        p.disc(pipe.x, pipe.y, 4.8, 4.0, .White, 2.0)
+        let a = 2.5 - 1.9 * j
+        p.line(pipe.x, pipe.y, pipe.x + std.f32.cos(a) * 3.8, pipe.y - std.f32.sin(a) * 3.2 + 2.2, .Black, 1.9, 1.9)
+    }
+    hero(mut p, Hero { flip: me.flip, pose: .Stand, pod: false, ..me })
+    rings(mut p, pipe.x, pipe.y, t - hit, 9.0)
+}
+
+// ---- the throw ----------------------------------------------------------------------------------
+
+fn thrown(mut p: Page, t: f32, me: Hero) {
+    if t < 2.5 { flight(mut p, t, me) } else if t < 4.6 { his_face(mut p, t - 2.5) } else { down(mut p, t - 4.6) }
+}
+
+fn flight(mut p: Page, t: f32, me: Hero) {
+    let q = go(0.30, 2.6, t)
+    let s = me.tall / 52.5
+    // where it leaves his hand, and where he is
+    let hx = me.x - 16.0 * s
+    let hy = me.y - 46.0 * s
+    let wx: f32 = 91.0
+    let wy: f32 = 44.0
+    let x = world.mix(hx, wx, q)
+    let y = world.mix(hy, wy, q) - 26.0 * std.f32.sin(q * PI)
+    p.look(world.mix(world.mix(me.x, x, go(0.0, 0.5, t)), wx, 0.25 * q), world.mix(me.y - me.tall * 0.55, y + 8.0, go(0.1, 0.8, t)), world.mix(2.2, 2.5, q))
+    cavern(mut p)
+    mage(mut p, Mage { bob: std.f32.sin(t * 2.0) * 1.2, glow: 0.12 + 0.88 * go(0.25, 1.5, t), aim: go(0.5, 2.0, t) })
+    hero(mut p, Hero { pose: .Throw, step: go(0.12, 0.42, t), pod: false, ..me })
+    if t < 0.28 { pod(mut p, me.x + 12.0 * s, me.y - 54.0 * s, 0.55, -0.6, 1.0); return }
+    // what it leaves behind it in the air
+    for i in 0..14u64 {
+        let b = q - 0.02 - i.to_f32() * 0.018
+        if b < 0.0 { continue }
+        let tx = world.mix(hx, wx, b) + 3.0 * (quick(i * 5) - 0.5)
+        let ty = world.mix(hy, wy, b) - 26.0 * std.f32.sin(b * PI) + 3.0 * (quick(i * 7) - 0.5) + i.to_f32() * 0.22
+        p.dot(tx.to_i64(), ty.to_i64(), if i % 3 == 0 { WHITE } else { PINK }, 0.4)
+    }
+    shine(mut p, x, y, 9.0, 13.0 + 2.0 * std.f32.sin(t * 30.0), 12, t * 3.0, .White)
+    pod(mut p, x, y, 0.62, 0.0 - t * 7.0, 1.0)
+}
+
+/// As close as anyone has ever been to him.
+fn his_face(mut p: Page, t: f32) {
+    let warm = go(0.1, 1.6, t)
+    let flare = go(1.42, 2.1, t)
+    // his cavern, a long way off
+    for i in 0..12u64 { let x = i.to_f32() * 30.0 - 8.0; let h = 40.0 + 60.0 * quick(i * 3 + 1); p.poly([x, 131.0, x + 13.0, 131.0 - h, x + 27.0, 131.0], .Dusk, at(14.0)); p.path([x, 131.0, x + 13.0, 131.0 - h, x + 27.0, 131.0], .Cyan, 13.9, false) }
+    let sink = 3.0 * warm
+    p.lens = Lens { x: 0.0, y: sink }
+    // his shoulders, and two of the eyes on the robe
+    p.poly([30.0, 140.0, 44.0, 112.0, 84.0, 96.0, 128.0, 90.0, 190.0, 90.0, 234.0, 96.0, 274.0, 112.0, 288.0, 140.0], .Black, at(9.0))
+    p.poly([34.0, 140.0, 47.0, 114.0, 86.0, 98.6, 128.0, 92.6, 190.0, 92.6, 232.0, 98.6, 271.0, 114.0, 284.0, 140.0], .Cyan, at(8.9))
+    let base = p.lens
+    for e in [84.0f32, 234.0] { p.lens = base.put(0.0, 0.0, e, 121.0, 3.6, 1.0); emblem(mut p, 0.0, 0.0); p.lens = base }
+    // ears
+    for f in [-1.0f32, 1.0] { p.disc(159.0 + f * 41.0, 52.0, 10.0, 13.0, .Black, 8.0); p.disc(159.0 + f * 41.0, 52.0, 8.2, 11.0, .White, 7.9); p.disc(159.0 + f * 42.0, 53.0, 4.0, 6.4, .Frost, 7.8) }
+    // the face
+    p.disc(159.0, 52.0, 40.0, 33.0, .Black, 7.7)
+    p.disc(159.0, 52.0, 38.2, 31.4, .White, 7.6)
+    // light comes up on the side it is coming from
+    if warm > 0.05 { p.poly([197.0, 50.0, 194.0, 64.0, 186.0, 76.0, 197.0 - 34.0 * warm, 74.0, 199.0 - 26.0 * warm, 56.0, 196.0 - 12.0 * warm, 40.0, 192.0, 38.0], .Blush, at(7.5)) }
+    // the hat
+    p.poly([112.0, 34.0, 118.0, 8.0, 112.0, -12.0, 206.0, -12.0, 202.0, 8.0, 206.0, 34.0], .Black, at(7.4))
+    p.poly([116.0, 31.0, 121.0, 8.0, 116.0, -12.0, 202.0, -12.0, 198.0, 8.0, 202.0, 31.0], .Cyan, at(7.3))
+    p.poly([104.0, 28.0, 214.0, 28.0, 210.0, 36.4, 108.0, 36.4], .Black, at(7.2))
+    p.poly([106.6, 29.6, 211.4, 29.6, 208.2, 34.6, 109.8, 34.6], .Frost, at(7.1))
+    p.disc(176.0, 14.0, 8.0, 6.8, .White, 7.0)
+    p.disc(179.4, 12.4, 6.6, 5.8, .Cyan, 6.9)
+    shine(mut p, 142.0, 16.0, 0.0, 5.0, 8, 0.0, .White)
+    // his eyes go from you to it
+    let see = go(0.15, 0.7, t)
+    let wide = go(0.5, 1.0, t) * (1.0 - 0.5 * go(1.1, 1.5, t))
+    for f in [-1.0f32, 1.0] {
+        let ex = 159.0 + f * 17.0
+        p.disc(ex, 51.0, 11.6, 7.2 + 2.6 * wide, .Black, 6.8)
+        p.disc(ex, 51.0, 10.0, 5.8 + 2.6 * wide, .White, 6.7)
+        let lx = ex + 5.0 * see - 1.0 * (1.0 - see)
+        let ly = 51.0 + 2.4 * see
+        p.disc(lx, ly, 4.6, 4.2, .Pink, 6.6)
+        p.disc(lx, ly, 2.1, 1.9, .Black, 6.5)
+        p.disc(lx - 1.6, ly - 1.5, 1.0, 0.9, .White, 6.4)
+        // brows: a frown that has been there for years, and what becomes of it
+        let up = 2.0 + 5.4 * wide + 3.0 * warm
+        let tilt = 5.0 * (1.0 - warm) - 3.0 * warm
+        p.stroke(ex - f * 11.0, 43.0 - up + tilt * 0.9, ex + f * 12.0, 43.0 - up - tilt * 0.4, 5.0, 3.0, .Black, 6.3)
+        p.stroke(ex - f * 10.0, 43.0 - up + tilt * 0.9, ex + f * 11.0, 43.0 - up - tilt * 0.4, 2.6, 1.4, .Frost, 6.2)
+    }
+    // a nose of some length
+    p.poly([155.0, 52.0, 163.0, 52.0, 168.0, 68.0, 159.0, 73.0, 151.0, 68.0], .Black, at(6.1))
+    p.poly([156.6, 52.0, 161.6, 52.0, 165.8, 67.0, 159.0, 71.0, 153.2, 67.0], .White, at(6.0))
+    p.line(162.6, 55.0, 165.4, 66.6, .Cyan, 5.9, 5.9)
+    p.disc(159.0, 68.4, 3.0, 2.0, if warm > 0.5 { Tone.Blush } else { Tone.Frost }, 5.9)
+    // the beard, that nobody has ever seen move
+    let b: [f32; 30] = [118.0, 62.0, 126.0, 70.0, 140.0, 73.0, 151.0, 71.0, 159.0, 74.0, 168.0, 71.0, 178.0, 73.0, 192.0, 70.0, 200.0, 62.0, 203.0, 84.0, 196.0, 108.0, 188.0, 140.0, 130.0, 140.0, 122.0, 108.0, 115.0, 84.0]
+    p.poly(b[..], .Black, at(5.8))
+    let c: [f32; 30] = [121.0, 66.6, 127.6, 73.0, 141.0, 76.0, 151.0, 74.0, 159.0, 77.0, 168.0, 74.0, 177.0, 76.0, 190.4, 73.0, 197.0, 66.6, 200.0, 84.0, 193.0, 107.0, 185.0, 140.0, 133.0, 140.0, 125.0, 107.0, 118.0, 84.0]
+    p.poly(c[..], .White, at(5.7))
+    for i in 0..11u64 {
+        let x = 127.0 + i.to_f32() * 6.4
+        let y = 80.0 + 3.0 * std.f32.abs(i.to_f32() - 5.0) * 0.4
+        p.line(x, y, 159.0 + (x - 159.0) * 0.80, 129.0, if i % 2 == 0 { Tone.Cyan } else { Tone.Teal }, 5.6, 5.6)
+    }
+    // what is under it: very slightly, for the first time, a smile
+    let smile = go(0.9, 1.5, t)
+    let m: Vec<f32> = []
+    for i in 0..9u64 { let u = i.to_f32() / 4.0 - 1.0; m.push(159.0 + u * (7.0 + 5.0 * smile)); m.push(81.0 + (if smile > 0.02 { (1.0 - u * u) * 4.4 * smile } else { 0.0 })) }
+    if wide > 0.4 && smile < 0.4 { p.disc(159.0, 82.0, 4.6, 4.0, .Black, 5.5) } else { for i in 0..8u64 { p.stroke(m[i * 2], m[i * 2 + 1], m[i * 2 + 2], m[i * 2 + 3], 2.2, 2.2, .Black, 5.5) } }
+    // he drips
+    for i in 0..9u64 {
+        let q = std.f32.fract(t * 0.9 + quick(i * 7 + 3))
+        if quick(i * 11) > warm * 1.3 { continue }
+        let x = 124.0 + i.to_f32() * 8.8
+        let y = 66.0 + q * q * 66.0
+        p.disc(x, y, 1.9, 2.6, .Black, 5.0)
+        p.disc(x, y, 1.2, 1.9, .Cyan, 4.9)
+    }
+    p.lens = Lens {}
+    let x = world.mix(296.0, 214.0, go(0.0, 1.5, t))
+    let y = world.mix(30.0, 72.0, go(0.0, 1.5, t))
+    shine(mut p, x, y, 34.0, 44.0 + 5.0 * std.f32.sin(t * 25.0) + 30.0 * warm, 22, t * 1.5, .Pink)
+    shine(mut p, x, y, 30.0, 38.0 + 14.0 * warm, 22, t * 1.5 + 0.14, .White)
+    pod(mut p, x, y, 2.3, 0.4 - t * 2.4, 1.0)
+    if flare > 0.0 { p.disc(x, y, 330.0 * flare * flare + 8.0, 290.0 * flare * flare + 7.0, .Blush, 4.0); p.disc(x, y, 300.0 * flare * flare, 260.0 * flare * flare, .White, 3.9) }
+}
+
+/// And down he goes.
+fn down(mut p: Page, t: f32) {
+    let melt = go(0.45, 4.0, t)
+    let k = go(1.0, 5.4, t)
+    p.look(world.mix(94.0, 112.0, k), world.mix(52.0, 78.0, k), world.mix(2.0, 1.25, k))
+    cavern(mut p)
+    if melt > 0.45 { meltwater(mut p, t) }
+    // light that is let loose, going round
+    let hot = 1.0 - go(0.2, 3.2, t)
+    if hot > 0.02 {
+        for i in 0..16u64 {
+            let a = i.to_f32() / 16.0 * PI * 2.0 + t * 0.7
+            let l = (52.0 + 60.0 * quick(i * 3)) * (0.25 + hot)
+            let w = 0.07 + 0.05 * hot
+            p.poly([91.0 + std.f32.cos(a) * 22.0, 46.0 + std.f32.sin(a) * 19.0, 91.0 + std.f32.cos(a - w) * l, 46.0 + std.f32.sin(a - w) * l * 0.84, 91.0 + std.f32.cos(a + w) * l, 46.0 + std.f32.sin(a + w) * l * 0.84], if i % 2 == 0 { Tone.Blush } else { Tone.Rose }, at(8.0))
+        }
+    }
+    mage(mut p, Mage { bob: 0.0 - 3.0 * melt, glow: 0.7 * (1.0 - go(0.6, 2.2, t)), aim: 1.0 - go(0.3, 2.0, t), melt })
+    // he runs off himself in drops, and goes up in steam
+    if t < 4.6 {
+        for i in 0..34u64 {
+            let q = std.f32.fract(quick(i * 11) + t * (0.8 + 0.5 * quick(i * 13)))
+            if quick(i * 5) > go(0.2, 1.8, t) * (1.0 - 0.8 * go(3.6, 4.6, t)) { continue }
+            let x = 66.0 + 50.0 * quick(i * 17 + 1)
+            let y = 44.0 + 14.0 * melt + q * q * 30.0
+            p.line(x, y, x, y + 2.6, if i % 3 == 0 { Tone.White } else { Tone.Cyan }, 6.0, 6.0)
+        }
+    }
+    let steam = go(0.3, 1.4, t) * (1.0 - go(4.4, 6.0, t))
+    for i in 0..30u64 {
+        let q = std.f32.fract(quick(i * 3 + 1) + t * (0.32 + 0.2 * quick(i * 5 + 2)))
+        if quick(i * 7) > steam { continue }
+        let x = 74.0 + 34.0 * quick(i * 19) + 5.0 * std.f32.sin(q * 6.0 + i.to_f32())
+        p.disc(x, 48.0 - q * 44.0, 1.2 + 3.4 * q, 1.0 + 2.8 * q, if q > 0.6 { Tone.Dusk } else if q > 0.3 { Tone.Teal } else { Tone.Frost }, 5.8)
+    }
+    // the pod drops through the crack in the floor, and what it finds down there lights the crack from below
+    let hole = brink(0.0, 0.0)
+    let fall = (t - 3.7) / 0.55
+    if fall > 0.0 && fall < 1.0 { let y = world.mix(56.0, hole.y, fall * fall); shine(mut p, 91.0 + 26.0 * fall, y, 5.0, 8.0, 10, t * 9.0, .Pink); pod(mut p, 91.0 + (hole.x - 91.0) * fall, y, 0.34, t * 9.0, 1.0) }
+    if t > 5.0 {
+        let up = go(5.0, 5.35, t)
+        for i in 0..9u64 {
+            let q = brink(i.to_f32() * 0.22 - 0.88, 0.0)
+            let h = (14.0 + 20.0 * quick(i * 3 + 7)) * up * (0.75 + 0.25 * std.f32.sin(t * 13.0 + i.to_f32() * 2.0))
+            p.poly([q.x - 5.0, q.y + 1.0, q.x + 5.0, q.y + 1.0, q.x + 1.0, q.y - h], if i % 2 == 0 { Tone.Pink } else { Tone.Blush }, at(5.0))
+        }
+        split(mut p, .Pink, 1.7)
+    }
+    // the flash lets go
+    if t < 0.42 { let r = 1.0 - go(0.0, 0.42, t); p.disc(91.0, 46.0, 150.0 * r, 126.0 * r, .Blush, 3.0); p.disc(91.0, 46.0, 128.0 * r, 107.0 * r, .White, 2.9) }
+}
+
+// ---- afterwards ---------------------------------------------------------------------------------
+
+/// A kettle, all by itself.
+fn unheard(mut p: Page, t: f32, me: Hero) {
+    let at_ = world.project(world.p3(1.44, 1.06, -4.86))
+    let k = go(1.6, 7.4, t)
+    p.look(world.mix(at_.x + 2.0, 170.0, k), world.mix(at_.y - 2.0, 70.0, k), world.mix(4.0, 1.2, k))
+    kitchen(mut p, Scene { room: world.KITCHEN, pod_here: false, lit: t > 0.3, valley: true })
+    // the fire behind the bars, which is not still
+    for i in 0..4u64 {
+        let a = world.project(world.p3(1.72 - 0.34, 0.455 + i.to_f32() * 0.065, -4.98 + 0.43))
+        let b = world.project(world.p3(1.72 - 0.02, 0.455 + i.to_f32() * 0.065, -4.98 + 0.43))
+        let w = 0.5 + 0.5 * std.f32.sin(t * 11.0 + i.to_f32() * 1.9)
+        p.line(world.mix(a.x, b.x, 0.5 - 0.4 * w), a.y, world.mix(a.x, b.x, 0.5 + 0.4 * w), a.y, .White, 4.0, 4.0)
+    }
+    // it takes a while to come to the boil. then the lid does not know where to put itself
+    let boil = go(1.0, 3.0, t)
+    let hop = if boil > 0.5 { std.f32.abs(std.f32.sin(t * 19.0)) * 1.1 } else { 0.0 }
+    p.poly([at_.x - 4.6, at_.y - 5.0 - hop, at_.x + 4.6, at_.y - 5.0 - hop, at_.x + 3.0, at_.y - 7.2 - hop, at_.x - 3.0, at_.y - 7.2 - hop], .White, at(4.0))
+    p.disc(at_.x, at_.y - 8.0 - hop, 1.2, 1.0, .Pink, 3.9)
+    let spout = world.project(world.SPOUT)
+    for i in 0..26u64 {
+        let q = std.f32.fract(quick(i * 3 + 1) + t * (0.42 + 0.2 * quick(i * 5 + 2)))
+        if quick(i * 7) > boil { continue }
+        let x = spout.x + 1.0 + q * 9.0 + 2.6 * std.f32.sin(q * 7.0 + t * 1.4 + i.to_f32())
+        p.disc(x, spout.y - 1.0 - q * 34.0, 0.7 + 2.9 * q, 0.6 + 2.4 * q, if q > 0.62 { Tone.Dusk } else if q > 0.3 { Tone.Teal } else { Tone.White }, 3.8)
+    }
+    hero(mut p, Hero { pose: .Stand, pod: false, ..me })
+}
+
+/// The gate stands open and the channel runs, all the way to the mill.
+fn away(mut p: Page, t: f32) {
+    if t < 3.4 {
+        let c = world.project(world.p3(world.GATE_X, 0.2, world.GATE_Z))
+        let k = go(0.0, 3.4, t)
+        p.look(world.mix(c.x, 130.0, k), world.mix(c.y, 74.0, k), world.mix(2.3, 1.35, k))
+        gate(mut p, Scene { room: world.GATE, open: true, thawed: true, flow: true, plan: false, pod_here: false })
+        let deep = -0.42
+        p.face([world.p3(world.GATE_X - 1.16, deep, -4.3), world.p3(world.GATE_X + 1.16, deep, -4.3), world.p3(world.GATE_X + 1.16, deep, -11.0), world.p3(world.GATE_X - 1.16, deep, -11.0)], .Cyan)
+        // from the near edge in under the gate, faster than anyone could walk
+        for i in 0..70u64 {
+            let q = std.f32.fract(quick(i * 3 + 1) + t * (0.9 + 0.5 * quick(i * 5)))
+            let z = -4.6 - q * 4.6
+            let x = world.GATE_X + (quick(i * 7 + 2) - 0.5) * 2.2
+            let a = world.project(world.p3(x, -0.42 - 0.06 * quick(i), z))
+            let b = world.project(world.p3(x, -0.42 - 0.06 * quick(i), z - 0.7))
+            p.line(a.x, a.y, b.x, b.y, if i % 3 == 1 { Tone.Black } else { Tone.White }, 5.0, 5.0)
+        }
+        for i in 0..18u64 { let q = std.f32.fract(quick(i * 13) + t * 1.7); let a = world.project(world.p3(world.GATE_X - 1.1 + 2.2 * quick(i * 3), -0.35 + 0.5 * std.f32.sin(q * PI), world.GATE_Z + 0.4)); p.disc(a.x, a.y, 1.0, 1.0, .White, 4.0) }
+        return
+    }
+    let u = t - 3.4
+    let k = go(0.0, 3.4, u)
+    p.look(world.mix(246.0, 206.0, k), world.mix(96.0, 84.0, k), world.mix(2.8, 1.6, k))
+    home_valley(mut p, u + 9.0, true)
+}
+
+/// Who it was at the front door.
+fn arrival(mut p: Page, t: f32) {
+    let k = go(2.2, 7.0, t)
+    p.look(world.mix(52.0, 36.0, k), world.mix(80.0, 90.0, k), world.mix(1.5, 2.3, k))
+    let open = go(0.7, 2.6, t)
+    kitchen(mut p, Scene { room: world.KITCHEN, pod_here: false, lit: true, valley: true, home: true })
+    // the lamp she is holding up
+    if open > 0.7 { shine(mut p, 26.5, 100.4, 8.0, 11.0 + 0.8 * std.f32.sin(t * 12.0), 14, 0.2, .Pink) }
+    if open < 1.0 {
+        // the door on its way: hinges on the left, and its free edge coming toward us
+        let a = open * PI * 0.5
+        let l: f32 = 10.6
+        let r = l + 42.4 * std.f32.cos(a)
+        let grow = 12.0 * std.f32.sin(a)
+        let top = 46.1 - grow * 0.9
+        let low = 131.0 + grow
+        if r > l + 1.0 {
+            p.poly([l, 46.1, r, top, r, low, l, 131.0], .Black, at(4.0))
+            for i in 1..6u64 { let f = i.to_f32() / 6.0; let x = world.mix(l, r, f); p.line(x, world.mix(46.1, top, f), x, world.mix(131.0, low, f), .Teal, 3.9, 3.9) }
+            for h in [0.25f32, 0.80] { let y0 = world.mix(46.1, 131.0, h); let y1 = world.mix(top, low, h); p.poly([l, y0 - 1.6, r, y1 - 1.8, r, y1 + 1.8, l, y0 + 1.6], .White, at(3.8)) }
+            p.path([l, 46.1, r, top, r, low, l, 131.0], .Cyan, 3.7, true)
+            let f: f32 = 0.86
+            p.disc(world.mix(l, r, f), world.mix(world.mix(46.1, 131.0, 0.5), world.mix(top, low, 0.5), f), 2.0 * std.f32.cos(a) + 0.6, 2.0, .White, 3.6)
+        }
+    }
+}

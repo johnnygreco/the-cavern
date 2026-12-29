@@ -1,0 +1,116 @@
+/// Someone who stands in the room but is not part of it: cut out of the pictures of him, and stood up again as a flat
+/// figure that turns to whoever looks, as he does himself. His outline stays whole from everywhere.
+namespace real
+
+/// Where in a picture `n` wide he was cut from, and how far to each side of its middle that picture sees, a metre ahead.
+@derive(Copy)
+pub struct Cut { pub x: u64, pub y: u64, pub w: u64, pub h: u64, pub n: u64, pub lens: f32 }
+
+/// Two moments into one, `k` of 256 parts from the second.
+pub fn blend(a: [u32], b: [u32], k: u32, mut out: [u32]) {
+    let n = std.num.min(std.num.min(a.len(), b.len()), out.len())
+    if k == 0 { for i in 0..n { out[i] = a[i] }; return }
+    for i in 0..n { let p = a[i]; let q = b[i]; out[i] = if p | q == 0 { 0 } else { between(p, q, k) } }
+}
+
+/// Draws him, `shown` of him, wherever nothing in the room is nearer. His dots hold his outline in their last byte, and
+/// their colours are already weakened by it.
+@overflow(wrap)
+pub fn figure(dots: [u32], c: Cut, from: world.P3, yaw: f32, at: world.P3, shown: f32, eye: pano.Camera, lamp: pano.Lamps, mut out: [u32], mut far: [f32], wide: u64, high: u64) {
+    if c.w < 4 || c.h < 4 || c.n == 0 { return }
+    if dots.len() < c.w * c.h || out.len() < wide * high || far.len() < wide * high { return }
+    // how large he was, and where in the picture the upright line through him is
+    let him = world.into_cube(world.P3.sub(at, from), yaw)
+    let unit = 2.0 * (0.0 - him.z) * c.lens / c.n.to_f32()
+    if unit < 0.0001 { return }
+    let half = c.n.to_f32() * 0.5
+    let x0 = (c.x.to_f32() - half) * unit - him.x
+    let y0 = from.y + (half - c.y.to_f32()) * unit - eye.at.y
+    // the same line from here
+    let turn = world.heading(eye.at, at)
+    let ahead = world.into_cube(eye.ahead, turn)
+    let right = world.into_cube(eye.right, turn)
+    let up = world.into_cube(eye.up, turn)
+    let deep = 0.0 - world.into_cube(world.P3.sub(at, eye.at), turn).z
+    if deep < 0.3 { return }
+    // the corner of the screen that he can be on
+    let left: f32 = 100000.0
+    let top: f32 = 100000.0
+    let last: f32 = 0.0
+    let low: f32 = 0.0
+    for q in 0..4u64 {
+        let p = world.p3(x0 + (if q % 2 == 0 { 0.0 } else { c.w.to_f32() * unit }), y0 - (if q < 2 { 0.0 } else { c.h.to_f32() * unit }), 0.0 - deep)
+        let z = world.P3.dot(p, ahead)
+        if z < 0.05 { return }
+        let sx = eye.cx + world.P3.dot(p, right) / z / eye.sx
+        let sy = eye.cy - world.P3.dot(p, up) / z / eye.sy
+        left = std.f32.min(left, sx)
+        last = std.f32.max(last, sx)
+        top = std.f32.min(top, sy)
+        low = std.f32.max(low, sy)
+    }
+    if last < 1.0 || low < 1.0 || left > wide.to_f32() - 1.0 || top > high.to_f32() - 1.0 { return }
+    let ax = std.f32.max(left, 0.0).to_u64()
+    let bx = std.num.min(last.to_u64() + 1, wide)
+    let ay = std.f32.max(top, 0.0).to_u64()
+    let by = std.num.min(low.to_u64() + 1, high)
+    let much = (world.clamp01(shown) * 256.0).to_u32()
+    // the pod in his visitor's hand warms him as it warms the room
+    let away = world.P3.length(world.P3.sub(at, eye.at))
+    let near = if lamp.on { 0.55 / (0.6 + away * away * 0.35) } else { 0.0 }
+    let wr = 256 + (lamp.pr.to_f32() * near).to_u32()
+    let wg = 256 + (lamp.pg.to_f32() * near).to_u32()
+    let wb = 256 + (lamp.pb.to_f32() * near).to_u32()
+    let w1 = (c.w - 2).to_f32()
+    let h1 = (c.h - 2).to_f32()
+    for py in ay..by {
+        let v = (eye.cy - py.to_f32()) * eye.sy
+        for px in ax..bx {
+            let h = (px.to_f32() - eye.cx) * eye.sx
+            let dz = ahead.z + right.z * h + up.z * v
+            if dz > -0.02 { continue }
+            let t = 0.0 - deep / dz
+            let u = ((ahead.x + right.x * h + up.x * v) * t - x0) / unit - 0.5
+            let w = (y0 - (ahead.y + right.y * h + up.y * v) * t) / unit - 0.5
+            if u < 0.0 || w < 0.0 || u >= w1 || w >= h1 { continue }
+            let tx = u.to_u64()
+            let ty = w.to_u64()
+            let at = ty * c.w + tx
+            let p = dots[at]
+            let q = dots[at + 1]
+            let r = dots[at + c.w]
+            let s = dots[at + c.w + 1]
+            // most of the sheet is air
+            if p | q | r | s == 0 { continue }
+            let spot = py * wide + px
+            let gone = t * std.f32.sqrt(1.0 + h * h + v * v)
+            if gone > far[spot] + 0.30 { continue }
+            let fu = ((u - tx.to_f32()) * 256.0).to_u32()
+            let fv = ((w - ty.to_f32()) * 256.0).to_u32()
+            let d = between(between(p, q, fu), between(r, s, fu), fv)
+            let e = d >> 24
+            if e < 6 { continue }
+            let cr = std.num.min(((d & 255) * wr) >> 8, 255)
+            let cg = std.num.min((((d >> 8) & 255) * wg) >> 8, 255)
+            let cb = std.num.min((((d >> 16) & 255) * wb) >> 8, 255)
+            let whole = cr | (cg << 8) | (cb << 16)
+            // what is behind him is let through by as much as he lacks
+            let lack = 256 - (if e > 248 { 256u32 } else { e })
+            let was = out[spot]
+            let lo = (((was & 0x00ff00ff) * lack) >> 8) & 0x00ff00ff
+            let hi = (((was >> 8) & 0xff) * lack) & 0xff00
+            let full = plus(whole, lo | hi)
+            out[spot] = 0xff000000 | (if much >= 256 { full } else { between(was, full, much) & 0x00ffffff })
+            if e > 128 { far[spot] = std.f32.min(gone, far[spot]) }
+        }
+    }
+}
+
+@inline
+@overflow(wrap)
+fn plus(a: u32, b: u32) -> u32 {
+    let r = std.num.min((a & 255) + (b & 255), 255)
+    let g = std.num.min(((a >> 8) & 255) + ((b >> 8) & 255), 255)
+    let l = std.num.min(((a >> 16) & 255) + ((b >> 16) & 255), 255)
+    r | (g << 8) | (l << 16)
+}

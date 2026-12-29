@@ -1,0 +1,117 @@
+/// What passes between the page and the game: sizes, pictures, and the finished screen.
+namespace app
+
+pub fn App.lay(mut a: App, ox: f32, oy: f32, dw: f32, dh: f32) { a.ox = ox; a.oy = oy; a.dw = std.f32.max(dw, 0.1); a.dh = std.f32.max(dh, 0.1) }
+
+/// The page can draw the rooms itself. `drawn` has a bit for each that it has ready.
+pub fn App.go_live(mut a: App, on: bool, drawn: u32) { a.live = on; a.drawn = drawn }
+
+/// The floor of a room, as the baker measured it.
+pub fn App.lay_floor(mut a: App, room: u64, w: u64, h: u64, x0: f32, z0: f32, high: [f32], free: [f32], hid: [u8]) {
+    if room > 5 || high.len() < w * h || free.len() < w * h || hid.len() < w * h { return }
+    while a.grounds.len() < 6 { a.grounds.push(Ground {}) }
+    let g = Ground { w, h, x0, z0 }
+    for i in 0..w * h { g.high.push(high[i]); g.free.push(free[i]); g.hid.push(hid[i]) }
+    a.grounds[room] = move g
+    if a.live && room == a.at_room { let y = a.yaw; let p = a.pitch; a.put(a.spot); a.yaw = y; a.pitch = p }
+}
+
+/// The ferns of frost, 800 by 450: how bright a crystal is, when it gets there, and when the breath between them clouds over.
+pub fn App.ferns(mut a: App, mut out: [u32]) {
+    a.frost.grow()
+    a.frost.show(mut out)
+}
+
+/// A sheet of paper as a picture, for the page to hold up.
+pub fn sheet(kind: u64, mut out: [u32]) -> u64 {
+    let p = real.written(kind, 1536, 1098)
+    for i in 0..std.num.min(out.len(), p.len()) { out[i] = p[i] }
+    p.len()
+}
+
+pub fn App.point(mut a: App, x: f32, y: f32) { a.px = x; a.py = y }
+
+pub fn App.report(a: App, mut out: [f32]) {
+    let t = a.tty
+    let all: [f32; 16] = [
+        t.px.to_f32(), t.py.to_f32(), t.pw.to_f32(), t.ph.to_f32(), a.u, a.at_room.to_f32()
+        if a.game.dead { 1.0 } else { 0.0 }, if a.typing { 1.0 } else { 0.0 }, a.glow(), a.died, if a.ready() { 1.0 } else { 0.0 }, if a.title { 1.0 } else { 0.0 }, if a.moving() || std.f32.abs(a.turn_x) + std.f32.abs(a.turn_y) > 0.02 || a.u > 0.0 && (a.gaze is .Some(_) || a.time - a.stirred_at < 0.04) { 1.0 } else { 0.0 }
+        if a.dip < 0.02 { 1.0 } else { 0.0 }, a.staged(), a.cuts.to_f32()
+    ]
+    for i in 0..std.num.min(out.len(), 16) { out[i] = all[i] }
+}
+
+pub fn App.look(mut a: App, dx: f32, dy: f32) {
+    if a.u < 1.0 || a.film != "" || a.card != "" { return }
+    a.nudge += std.f32.abs(dx) + std.f32.abs(dy)
+    if a.nudge > 0.05 { a.gaze = .None }
+    a.look_by(dx, dy)
+}
+fn App.look_by(mut a: App, dx: f32, dy: f32) {
+    a.yaw += dx
+    a.pitch = std.f32.clamp(a.pitch - dy, -1.35, 1.35)
+    if a.yaw > std.f32.PI { a.yaw -= std.f32.TAU }
+    if a.yaw < 0.0 - std.f32.PI { a.yaw += std.f32.TAU }
+}
+
+/// Writes the terminal: its characters, and the picture's dots when they are its to show.
+pub fn App.print(mut a: App, mut cells: [u32], mut dots: [u8]) {
+    if a.u >= 1.0 || (a.film != "" && a.wants) { for i in 0..cells.len() { cells[i] = 0 }; return }
+    if a.u <= 0.0 { a.compose() }
+    a.paint()
+    if a.u > 0.0 { let p = a.stood(); a.tty.shed(world.clamp01(a.u / 0.42), a.tick, a.tty.px + (p.x / 2.0).to_u64() / a.tty.scale, a.tty.py + (p.y / 4.0).to_u64() / a.tty.scale) }
+    let _ = std.slice.copy_from(mut cells, a.tty.cells)
+    if a.u <= 0.0 {
+        let _ = std.slice.copy_from(mut dots, a.page.dots)
+        // a fresh picture comes down from the top
+        let from = std.num.min(if a.repaint < 1.0 { (a.repaint * 1.2 * tui.HIGH.to_f32()).to_u64() } else { tui.HIGH }, tui.HIGH) * tui.WIDE
+        for i in from..std.num.min(dots.len(), tui.WIDE * tui.HIGH) { dots[i] = 0 }
+    }
+}
+
+fn App.slot(mut a: App, room: u64, post: u64) -> bool {
+    if room != a.at_room || post > 64 { return false }
+    while a.nodes.len() <= post {
+        let p = world.post(room, a.nodes.len())
+        a.nodes.push(pano.Node { at: p.at, yaw: p.yaw })
+        a.sheets.push(Sheet {})
+        a.glows.push(Sheet {})
+        a.casts.push(Sheet {})
+    }
+    true
+}
+
+/// A picture on its way in, a piece at a time so that no frame has to wait for all of it.
+/// What it is: 0 colour, 1 light, 2 distances, 3 moments, 4 the light of moments, 5 the wizard cut out.
+pub struct Parcel { pub room: u64 = 99, pub post: u64 = 0, pub kind: u64 = 0, pub dots: Vec<u32> = [], pub far: Vec<f32> = [] }
+
+pub fn App.open_parcel(mut a: App, room: u64, post: u64, kind: u64, total: u64) {
+    a.parcel = Parcel { room, post, kind, dots: Vec.with_capacity<u32>(if kind == 2 { 0 } else { total }), far: Vec.with_capacity<f32>(if kind == 2 { total } else { 0 }) }
+}
+pub fn App.fill_parcel(mut a: App, part: [u32]) {
+    if a.parcel.kind == 2 { for v in part { a.parcel.far.push(std.f32.from_bits(v)) } } else { for v in part { a.parcel.dots.push(v) } }
+}
+/// It is all here: `n` across a face, and for moments their place on it, how many, and which is the first.
+pub fn App.shut_parcel(mut a: App, n: u64, at: [u64; 6]) {
+    let p = Parcel {}
+    std.mem.swap(mut p, mut a.parcel)
+    if !a.slot(p.room, p.post) { return }
+    let i = p.post
+    match p.kind {
+        0 => { a.touched = true; if p.dots.len() < n * n * 6 { return }; a.nodes[i].n = n; std.mem.swap(mut a.nodes[i].color, mut p.dots); a.sheets[i].bare.clear(); a.sheets[i].shown = -1; a.sheets[i].calm = false }
+        1 => { a.touched = true; if p.dots.len() < n * n * 6 { return }; a.nodes[i].l = n; std.mem.swap(mut a.nodes[i].light, mut p.dots); a.glows[i].bare.clear(); a.glows[i].shown = -1 }
+        2 => { a.touched = true; if p.far.len() < n * n * 6 + pano.TILES * pano.TILES * 6 { return }; a.nodes[i].m = n; std.mem.swap(mut a.nodes[i].depth, mut p.far) }
+        _ => {
+            if p.dots.len() < at[2] * at[3] * at[4] { return }
+            let s = Sheet { x: at[0], y: at[1], w: at[2], h: at[3], count: at[4], first: at[5], n }
+            std.mem.swap(mut s.dots, mut p.dots)
+            if p.kind == 5 { a.casts[i] = move s } else if p.kind == 4 { a.glows[i] = move s } else { a.sheets[i] = move s }
+        }
+    }
+}
+
+/// The same, all at once, where helpers have done the unpacking.
+pub fn App.hand_over(mut a: App, move p: Parcel, n: u64, at: [u64; 6]) {
+    a.parcel = move p
+    a.shut_parcel(n, at)
+}

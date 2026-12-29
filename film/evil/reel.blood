@@ -1,0 +1,91 @@
+/// The films: a handful of takes, each in one of the game's own rooms, cut together by tools/reels.mjs with those the game plays itself.
+namespace bloodshot.evil
+
+/// Everything about one frame of a take that is not the room itself.
+@derive(Copy)
+pub struct Beat {
+    pub view: View
+    pub focus: f32 = 4.0
+    pub lens: f32 = 0.0
+    pub roll: f32 = 0.0
+    /// The gate: how far it has been raised, and the turn of its wheel.
+    pub lift: f32 = 0.0
+    pub turn: f32 = 0.0
+    /// Where the pod is, how it has tumbled, and how brightly it burns.
+    pub pod: world.P3
+    pub spin: f32 = 0.0
+    pub heat: f32 = 0.0
+    pub shown: bool = false
+    pub steam: f32 = 0.0
+    pub glow: f32 = 0.75
+    pub aim: f32 = 0.0
+    pub peer: f32 = 0.4
+    pub bob: f32 = 0.0
+    pub tilt: f32 = 0.0
+    pub melt: f32 = 0.0
+    /// Warm light let loose in the cavern.
+    pub burst: f32 = 0.0
+}
+
+priv fn between(a: world.P3, b: world.P3, k: f32) -> world.P3 { a.lerp(b, k) }
+priv fn ease(a: f32, b: f32, t: f32) -> f32 { world.smooth(a, b, t) }
+/// A blow that rings: sharp at once, gone in a third of a second.
+priv fn blow(t: f32, at: f32) -> f32 { if t < at { 0.0 } else { std.f32.exp(0.0 - (t - at) * 11.0) * std.f32.sin((t - at) * 70.0) } }
+
+/// Which room a take is shot in.
+pub fn take_room(take: u64) -> u64 {
+    match take { 2 => world.TUNNEL, 8 => world.GATE, _ => world.CAVERN }
+}
+
+pub fn direct(take: u64, t: f32) -> Beat {
+    let still = world.p3(0.0, -50.0, 0.0)
+    match take {
+        // along the pipe, down in the dark, no faster than somebody who is listening. Twice it is knocked on, three times each
+        2 => {
+            let z = -7.8 + 0.36 * t
+            let x = world.tunnel_x(z)
+            let at = z + 1.35
+            let shiver = (blow(t, 2.40) + blow(t, 2.76) + blow(t, 3.12) + 0.6 * (blow(t, 6.40) + blow(t, 6.76) + blow(t, 7.12))) * 0.006
+            Beat { view: aim(world.p3(x - 0.52, 1.66 + shiver, z), world.p3(world.tunnel_x(at) - 1.02, 1.50, at), 38.0), pod: still, focus: 1.1, lens: 0.010, roll: -2.5 }
+        }
+        // the gate stands open and the channel runs
+        8 => {
+            let k = ease(0.0, 6.9, t)
+            let eye = between(world.p3(0.95, 1.10, -2.6), world.p3(0.30, 1.55, -4.6), k)
+            Beat { view: aim(eye, between(world.p3(-0.9, 1.3, -7.6), world.p3(-0.55, 1.2, -9.0), k), 46.0), pod: still, lift: 1.95, turn: 2.1 + t * 0.06, focus: 5.0, steam: 0.010 }
+        }
+        // the throw, from just behind the pod
+        4 => {
+            let q = ease(-0.4, 2.7, t)
+            let from = world.p3(0.30, 1.52, -7.36)
+            let to = world.p3(-1.50, 2.16, -7.12)
+            let p = between(from, to, q)
+            let at = world.p3(p.x, p.y + 0.46 * std.f32.sin(q * std.f32.PI), p.z)
+            let eye = world.p3(at.x + 0.62 - 0.12 * q, at.y - 0.10 + 0.05 * q, at.z + 0.34 + 0.20 * q)
+            let h = q3(wizard_home())
+            let look = between(at, world.p3(h.x, h.y + 0.40, h.z), 0.30 + 0.35 * q)
+            Beat { view: aim(eye, look, 44.0), pod: at, spin: t * 5.4, heat: 1.0 + 0.6 * q, shown: true, focus: world.mix(0.7, 1.2, q), lens: 0.012, glow: 0.9 + 1.6 * ease(0.8, 2.2, t), aim: 0.7 * ease(0.6, 2.2, t), peer: 0.4 + 0.6 * ease(0.2, 1.6, t), roll: 4.0 - 7.0 * q }
+        }
+        // his face as the light reaches it
+        5 => {
+            let h = q3(wizard_home())
+            let k = ease(0.0, 2.2, t)
+            let warm = ease(0.1, 1.7, t)
+            let eye = world.p3(h.x + 0.50 - 0.05 * k, h.y + 0.40, h.z + 1.06 - 0.16 * k)
+            let flare = ease(1.35, 2.1, t)
+            Beat { view: aim(eye, world.p3(h.x + 0.01, h.y + 0.42, h.z), 32.0), pod: world.p3(h.x + 0.36 - 0.24 * k, h.y + 0.06, h.z + 0.62 - 0.30 * k), spin: 3.0 + t * 5.0, heat: 0.5 + 3.4 * warm + 26.0 * flare * flare, shown: true, focus: 0.98 - 0.14 * k, lens: 0.012, glow: 1.4 - 0.9 * warm, aim: 0.7, peer: 1.0 - 0.9 * ease(0.7, 1.4, t), tilt: -0.05 * warm }
+        }
+        // and down he goes
+        _ => {
+            let melt = ease(0.35, 4.2, t)
+            let k = ease(0.0, 6.0, t)
+            let eye = between(world.p3(0.55, 1.35, -5.25), world.p3(1.75, 1.75, -4.10), k)
+            let flick = 1.0 + 0.10 * std.f32.sin(t * 21.0) + 0.07 * std.f32.sin(t * 34.0 + 1.0)
+            let hot = (1.0 - ease(3.4, 5.8, t)) * 3.0 * flick + 9.0 * std.f32.exp(0.0 - t * 5.0)
+            Beat {
+                view: aim(eye, between(world.p3(-1.72, 1.95, -7.2), world.p3(-1.55, 1.70, -7.2), k), 42.0), pod: world.p3(-1.60, 2.02 - 0.95 * melt, -6.80), heat: 0.0, focus: 3.0
+                glow: 1.2 * (1.0 - ease(1.2, 2.6, t)), aim: 1.0 - melt, peer: 1.0 - melt, tilt: 0.16 * melt, bob: 0.0 - 0.10 * melt, melt, burst: hot, steam: 0.012 + 0.055 * ease(0.1, 1.6, t) * (1.0 - 0.6 * ease(3.6, 6.0, t))
+            }
+        }
+    }
+}

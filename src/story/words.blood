@@ -1,0 +1,243 @@
+/// Turns what the player types into an action, a target and a tool. Forgiving on purpose: filler is skipped,
+/// synonyms are plentiful, and either order of two things will do.
+namespace story
+
+@derive(Copy, Eq)
+pub enum Verb {
+    None, Look, Take, Drop, Knock, Listen, Open, Close, Go, Pay, Read, Warm, Turn, Cut, Use, Throw, Hide, Wait, Hold, Eat, Drink
+    Attack, Talk, Smell, Light, Pack, Help, Retry, Restart, Shift, Score, Yes, No, Turns, Music
+}
+
+@derive(Copy, Eq)
+pub enum Thing {
+    None, It, Pipe, Pod, Sword, Door, Window, Stove, Kettle, Table, Bread, Letter, Nell, Shelf, Curtains
+    Lift, Fare, Grate, Channel, Tunnel, Falls, Marks, Cliff, Lantern, Desk, Plan, Rails, Timber, Ice, Gate, Wheel, Latch, Rail
+    Furnace, Crack, Gauge, Hatch, Coal, Shaft, Plate, Wizard, Scepter, Pillar, Dwarfs, Ridge, Ledge, Beard, Hat, Eyes, Water, You, Gold, Food, Chute, Out, Back, Left, Right, Room
+}
+
+
+pub struct Order {
+    pub verb: Verb = .None
+    pub thing: Thing = .None
+    pub other: Thing = .None
+    /// The first word nobody here understands.
+    pub odd: str = ""
+    pub words: u64 = 0
+    /// Snow is the view from the window, and everywhere else what is underfoot.
+    pub snow: bool = false
+    /// The word he used for the thing.
+    pub named: str = ""
+}
+
+/// Whether the order names it, first or second.
+pub fn Order.names(o: Order, a: Thing) -> bool { o.thing == a || o.other == a }
+
+fn verb_of(w: str) -> Verb {
+    match w {
+        "LOOK" | "L" | "EXAMINE" | "X" | "INSPECT" | "CHECK" | "SEE" | "VIEW" | "STUDY" | "WATCH" | "SEARCH" | "OBSERVE" | "PEEK" | "DESCRIBE" => .Look
+        "TAKE" | "GET" | "GRAB" | "PICK" | "STEAL" | "COLLECT" | "REMOVE" | "PULL" | "RETRIEVE" => .Take
+        "DROP" | "LEAVE" | "DISCARD" => .Drop
+        "KNOCK" | "TAP" | "RAP" | "BANG" | "SIGNAL" | "ANSWER" | "BEAT" | "REPLY" | "RESPOND" => .Knock
+        "LISTEN" | "HEAR" => .Listen
+        "OPEN" | "UNLOCK" | "RAISE" | "LIFT" | "UNSEAL" | "PRY" => .Open
+        "CLOSE" | "SHUT" | "LOCK" | "LOWER" | "BLOW" | "EXTINGUISH" | "SNUFF" => .Close
+        "GO" | "WALK" | "ENTER" | "RUN" | "MOVE" | "CLIMB" | "RIDE" | "HIKE" | "FOLLOW" | "EXIT" | "STEP" | "APPROACH" | "RETURN" | "DESCEND" | "ASCEND" | "CROSS" | "ADVANCE" | "TRAVEL" | "HEAD" | "STAND" | "CHARGE" | "SNEAK" | "CREEP" | "TIPTOE" | "SPRINT" | "JOG" | "RUSH" | "WANDER" | "PROCEED" | "CONTINUE" => .Go
+        "PAY" | "BUY" | "SPEND" | "DEPOSIT" | "BRIBE" => .Pay
+        "READ" => .Read
+        "WARM" | "HEAT" | "MELT" | "THAW" | "DEFROST" | "UNFREEZE" | "BURN" => .Warm
+        "TURN" | "ROTATE" | "SPIN" | "CRANK" | "TWIST" | "LEVER" => .Turn
+        "CUT" | "CHOP" | "SLICE" | "HACK" | "CHIP" | "BREAK" | "SMASH" | "SCRAPE" => .Cut
+        "USE" | "PUT" | "INSERT" | "SLIDE" | "SLIP" | "PLACE" | "WEDGE" | "STICK" | "JAM" | "PUSH" | "SET" | "THREAD" | "TOUCH" | "APPLY" | "GIVE" | "OFFER" | "FEED" | "SEND" | "SHARE" | "POST" | "DELIVER" => .Use
+        "THROW" | "TOSS" | "HURL" | "LOB" | "CHUCK" | "FLING" => .Throw
+        "HIDE" | "DUCK" | "CROUCH" | "COVER" | "DODGE" | "SHELTER" => .Hide
+        "WAIT" | "Z" | "REST" | "PAUSE" | "SIT" | "SLEEP" | "LIE" | "NAP" => .Wait
+        "HOLD" | "PRESS" | "REFILL" | "RECHARGE" | "FILL" => .Hold
+        "EAT" | "BITE" | "TASTE" | "LICK" => .Eat
+        "DRINK" | "SIP" => .Drink
+        "ATTACK" | "FIGHT" | "KILL" | "HIT" | "STAB" | "STRIKE" | "SLAY" | "SWING" | "KICK" | "PUNCH" => .Attack
+        "TALK" | "SPEAK" | "SHOUT" | "CALL" | "SAY" | "YELL" | "ASK" | "GREET" | "HELLO" => .Talk
+        "SMELL" | "SNIFF" => .Smell
+        "LIGHT" | "IGNITE" | "KINDLE" => .Light
+        "INVENTORY" | "I" | "PACK" | "INV" | "ITEMS" => .Pack
+        "HELP" | "HINT" | "?" | "COMMANDS" => .Help
+        "RETRY" | "AGAIN" | "UNDO" => .Retry
+        "RESTART" | "RESET" => .Restart
+        "BLINK" | "WAKE" | "DREAM" | "SHIFT" | "REALITY" | "FOCUS" => .Shift
+        "SCORE" | "POINTS" | "TALLY" => .Score
+        "YES" | "Y" | "OK" | "SURE" => .Yes
+        "NO" | "N" | "NOPE" => .No
+        "TURNS" | "TURNBASED" | "TURN-BASED" => .Turns
+        "MUSIC" | "SOUNDTRACK" | "MUTE" | "UNMUTE" => .Music
+        _ => .None
+    }
+}
+
+fn thing_of(w: str) -> Thing {
+    match w {
+        "IT" | "HIM" | "HER" | "THEM" | "THAT" | "THIS" => .It
+        "PIPE" | "PIPES" | "COPPER" | "RETURN-PIPE" => .Pipe
+        "POD" | "CAPSULE" | "SPARK" | "THERMAL" | "HEAT" | "CANISTER" | "WARMTH" => .Pod
+        "SWORD" | "BLADE" | "WEAPON" => .Sword
+        "DOOR" | "DOORWAY" | "LANDING" | "ARCH" => .Door
+        "WINDOW" | "VALLEY" | "MOUNTAIN" | "SNOW" | "VILLAGE" | "VIEW" | "GLASS" => .Window
+        "STOVE" | "OVEN" | "RANGE" | "FIRE" => .Stove
+        "KETTLE" | "TEA" | "POT" => .Kettle
+        "TABLE" | "SUPPER" => .Table
+        "BREAD" | "LOAF" => .Bread
+        "LETTER" | "NOTE" | "MESSAGE" => .Letter
+        "NELL" | "SISTER" => .Nell
+        "SHELF" | "PLATES" | "HOOKS" | "DRESSER" | "CUPBOARD" | "CUPBOARDS" | "JARS" => .Shelf
+        "CURTAINS" | "CURTAIN" => .Curtains
+        "LIFT" | "CAGE" | "ELEVATOR" | "CABLE" => .Lift
+        "FARE" | "BOX" | "SLOT" | "TOLL" => .Fare
+        "GRATE" | "GRATING" | "GRILL" | "GRID" => .Grate
+        "CHANNEL" | "DITCH" | "DRAIN" | "CULVERT" | "MILLPOND" | "MILL" | "TRENCH" => .Channel
+        "TUNNEL" | "TUNNELS" | "CAVE" | "MINE" | "SERVICE" | "ENTRANCE" | "MOUTH" => .Tunnel
+        "FALL" | "FALLS" | "WATERFALL" | "ICEFALL" => .Falls
+        "MARK" | "MARKS" | "CHALK" | "ARROW" | "ARROWS" | "SIGN" => .Marks
+        "CLIFF" | "ROCK" | "ROCKS" | "WALL" | "WALLS" => .Cliff
+        "LANTERN" | "LANTERNS" | "LAMP" | "LAMPS" => .Lantern
+        "DESK" | "CRATE" => .Desk
+        "PLAN" | "PLANS" | "NOTES" | "NOTEBOOK" | "MAP" | "DRAWING" | "PAPER" | "DRAINAGE" | "PAPERS" => .Plan
+        "RAILS" | "TRACK" | "TRACKS" => .Rails
+        "TIMBER" | "TIMBERS" | "BEAM" | "BEAMS" | "PROPS" => .Timber
+        "ICE" | "FROST" | "ICICLE" | "ICICLES" => .Ice
+        "GATE" | "FLOODGATE" | "SLUICE" => .Gate
+        "WHEEL" | "SPOKES" | "SPOKE" | "HANDLE" | "GEAR" | "LEVER" | "CRANK" => .Wheel
+        "LATCH" | "CATCH" | "BOLT" => .Latch
+        "RAILING" | "RAIL" => .Rail
+        "FURNACE" | "HEARTH" | "BOILER" | "GRATES" | "BRICK" | "BRICKS" | "VENT" | "VENTS" => .Furnace
+        "CRACK" | "HOLE" | "SPLIT" | "LEAK" | "TRICKLE" | "STEAM" => .Crack
+        "GAUGE" | "GAUGES" | "DIAL" | "METER" => .Gauge
+        "HATCH" | "SEAL" | "WORKS" | "MINERS" | "MINER" | "CREW" => .Hatch
+        "COAL" | "COALS" | "CART" | "CARTS" => .Coal
+        "SHAFT" | "STAIR" | "STAIRS" | "STEPS" | "UP" | "LADDER" | "UPSTAIRS" | "UPHILL" | "UPWARD" | "UPWARDS" => .Shaft
+        "PLATE" | "PLAQUE" | "SIGNPLATE" => .Plate
+        "WIZARD" | "MAGE" | "SORCERER" | "MAN" | "OLD" => .Wizard
+        "SCEPTER" | "SCEPTRE" | "STAFF" | "WAND" | "ORB" => .Scepter
+        "PILLAR" | "COLUMN" | "THRONE" => .Pillar
+        "DWARF" | "DWARFS" | "DWARVES" | "CARCASSES" | "CARCASS" | "BODY" | "BODIES" | "DEAD" | "GUARD" | "GUARDS" | "MAIL" | "ARMOR" | "ARMOUR" => .Dwarfs
+        "RIDGE" | "COVER" | "SPIKE" | "SPIKES" | "CRYSTAL" | "CRYSTALS" | "SPIRE" => .Ridge
+        "LEDGE" | "PATH" | "FLOOR" | "GROUND" => .Ledge
+        "BEARD" | "WHISKERS" => .Beard
+        "HAT" | "HATS" => .Hat
+        "EYES" | "EYE" | "ROBE" | "ROBES" => .Eyes
+        "WATER" | "STREAM" | "MELTWATER" => .Water
+        "ME" | "SELF" | "MYSELF" => .You
+        "GOLD" | "COIN" | "COINS" | "MONEY" => .Gold
+        "FOOD" | "RATIONS" | "RATION" | "MEAL" | "MEALS" | "DINNER" | "DINNERS" | "LUNCH" | "SANDWICH" | "SANDWICHES" => .Food
+        "CHUTE" | "FLAP" => .Chute
+        "OUT" | "OUTSIDE" | "ON" | "ONWARD" | "AHEAD" | "FORWARD" | "NORTH" | "THROUGH" | "IN" | "INSIDE" | "CLOSER" => .Out
+        "BACK" | "DOWN" | "AWAY" | "SOUTH" | "HOME" | "DOWNSTAIRS" | "BACKWARD" | "BACKWARDS" => .Back
+        "LEFT" | "WEST" => .Left
+        "RIGHT" | "EAST" => .Right
+        "ROOM" | "AROUND" | "HERE" | "KITCHEN" | "HOUSE" | "CAVERN" => .Room
+        _ => .None
+    }
+}
+
+/// Words that carry nothing by themselves.
+fn filler(w: str) -> bool {
+    match w {
+        "THE" | "A" | "AN" | "MY" | "SOME" | "PLEASE" | "THEN" | "AND" | "TO" | "AT" | "WITH" | "USING" | "OF" | "FOR" | "INTO" | "ONTO" | "FROM" | "BETWEEN" | "AGAINST" | "BEHIND" | "BY"
+        | "OVER" | "UNDER" | "NEAR" | "NEXT" | "I'D" | "LET'S" | "THREE" | "TIMES" | "TWICE" | "ONCE" | "OFF" | "FROZEN" | "BROKEN" | "EVIL" | "DRY" | "CRACKED" | "FRONT" | "COLD" | "SLOWLY" | "CAREFULLY" | "CLOSELY" | "QUIETLY" | "QUICKLY" | "VERY" | "WILL" => true
+        _ => false
+    }
+}
+
+pub fn read(line: str) -> Order {
+    let o = Order {}
+    let clean = ""
+    for i in 0..line.len() {
+        let c = std.text.ascii_upper(line.byte(i))
+        clean.push_byte(if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '\'' || c == '-' || c == '?' { c } else { ' ' })
+    }
+    let way = Thing.None
+    // a question is a way of looking, or a call for help
+    let asks = ""
+    for w in std.text.split_whitespace(clean) {
+        o.words += 1
+        if o.words == 1 && (w == "WHAT" || w == "WHERE" || w == "WHO" || w == "HOW" || w == "WHY" || w == "WHAT'S" || w == "WHERE'S" || w == "WHO'S") { asks = w.clone(); continue }
+        if asks != "" && (w == "I" || w == "AM" || w == "IS" || w == "DO" || w == "CAN" || w == "SHOULD" || w == "ARE" || w == "DID" || w == "NOW" || w == "NEXT") { continue }
+        // GET CLOSER, GET OUT, GET BACK: not things to pick up
+        if o.verb == Verb.Take && o.thing == Thing.None && w == "CLOSE" { way = .Out; continue }
+        if o.verb == Verb.Take && o.thing == Thing.None && w == "LOOK" { o.verb = .Look; continue }
+        if o.verb == Verb.None {
+            let v = verb_of(w)
+            // LIGHT, LIFT and friends are also things; a lone noun stays a noun
+            if v != Verb.None { o.verb = v; continue }
+        }
+        // CHECK PACK, OPEN MY BAG
+        if (w == "PACK" || w == "BAG" || w == "BACKPACK" || w == "INVENTORY" || w == "POCKETS") && o.thing == Thing.None && (o.verb == Verb.Look || o.verb == Verb.Open) { o.verb = .Pack; continue }
+        let t = thing_of(w)
+        if w == "SNOW" { o.snow = true }
+        // somewhere to go, when he is told to go there, and otherwise something to look at
+        if o.verb == Verb.Go { t = match w { "MOUNTAIN" | "HILL" | "PEAK" | "TOP" | "SUMMIT" => .Shaft, "CAVERN" | "LAIR" => .Wizard, "KITCHEN" | "HOUSE" | "VILLAGE" | "VALLEY" => .Back, _ => t } }
+        if o.verb == Verb.Look && (w == "OUTSIDE" || w == "OUT") && o.thing == Thing.None { o.thing = .Window; continue }
+        if t == Thing.Out || t == Thing.Back || t == Thing.Left || t == Thing.Right {
+            // small words of direction only matter when nothing better is named
+            if o.thing == Thing.None && o.verb == Verb.Go { o.thing = t }
+            if way == Thing.None { way = t }
+            continue
+        }
+        if t == Thing.Shaft && w == "UP" && o.verb != Verb.Go { continue }
+        if t != Thing.None {
+            if o.thing == Thing.None || o.thing == Thing.Out || o.thing == Thing.Back || o.thing == Thing.Left || o.thing == Thing.Right { o.thing = t; o.named = w.clone() } else if o.thing != t && o.other == Thing.None { o.other = t }
+            continue
+        }
+        // a few of the things to be seen are also something to do
+        if filler(w) || verb_of(w) != Verb.None && !(o.verb == Verb.Look && (w == "POST" || w == "LIGHT" || w == "DROP")) { continue }
+        if o.odd == "" { o.odd = w.clone() }
+    }
+    // a direction by itself is an order to go there, and so is LEAVE
+    if o.verb == Verb.None && o.thing == Thing.None && way != Thing.None && o.odd == "" { o.verb = .Go; o.thing = way }
+    if o.verb == Verb.Drop && (o.thing == Thing.None || o.thing == Thing.Room) && o.odd == "" { o.verb = .Go; o.thing = .Out }
+    if o.verb == Verb.Take && o.thing == Thing.None && way != Thing.None && o.odd == "" { o.verb = .Go; o.thing = way }
+    if o.verb == Verb.Take && (o.thing == Thing.Tunnel || o.thing == Thing.Shaft) { o.verb = .Go }
+    if o.verb == Verb.Take && o.thing == Thing.Ridge { o.verb = .Hide }
+    if o.verb == Verb.Knock && o.thing == Thing.Nell { o.thing = .None }
+    if o.verb == Verb.None && o.thing == Thing.Nell && (o.odd == "FIND" || o.odd == "SAVE" || o.odd == "RESCUE" || o.odd == "FREE" || o.odd == "REACH" || o.odd == "MEET") { o.verb = .Go }
+    if o.verb == Verb.None && o.thing != Thing.None && o.odd == "WEAR" { o.verb = .Use }
+    if asks != "" && (o.verb == Verb.None || o.verb == Verb.Look) {
+        if o.thing != Thing.None { o.verb = .Look } else if std.text.starts_with(asks, "WHERE") { o.verb = .Look; o.odd = "" } else if std.text.starts_with(asks, "WHO") { o.verb = .Look; o.thing = .You } else { o.verb = .Help }
+    }
+    // LIFT by itself, or after no verb, is the cage on the cable
+    if o.verb == Verb.Open && o.thing == Thing.None && std.text.trim(clean) == "LIFT" { o.verb = .None; o.thing = .Lift }
+    if o.verb == Verb.Hide && o.thing == Thing.None && o.words == 1 { o.thing = .Ridge }
+    o
+}
+
+test "reads action and target" {
+    let o = read("melt wizard")
+    assert o.verb == Verb.Warm && o.thing == Thing.Wizard
+    let p = read("Put the sword through the wheel")
+    assert p.verb == Verb.Use && p.names(.Wheel) && p.names(.Sword)
+    let q = read("warm the frozen latch with my pod")
+    assert q.verb == Verb.Warm && q.thing == Thing.Latch && q.other == Thing.Pod
+    let r = read("look at pipe")
+    assert r.verb == Verb.Look && r.thing == Thing.Pipe
+    let s = read("examine pipe")
+    assert s.verb == Verb.Look && s.thing == Thing.Pipe
+}
+test "directions give way to things" {
+    let o = read("go down to the furnace")
+    assert o.verb == Verb.Go && o.thing == Thing.Furnace
+    assert read("go back").thing == Thing.Back
+    assert read("pick up pod").thing == Thing.Pod
+    assert read("go up").thing == Thing.Shaft
+    assert read("ride the lift").thing == Thing.Lift
+    assert read("lift").thing == Thing.Lift
+    assert read("thermal pod").thing == Thing.Pod
+    assert read("frobnicate").odd == "FROBNICATE"
+    assert read("north").verb == Verb.Go && read("left").thing == Thing.Left && read("leave").thing == Thing.Out
+    assert read("look at candle").odd == "CANDLE"
+    assert read("check my pack").verb == Verb.Pack && read("look in bag").verb == Verb.Pack && read("open backpack").verb == Verb.Pack
+}
+test "the way people really say it" {
+    assert read("answer nell").verb == Verb.Knock && read("answer nell").thing == Thing.None
+    assert read("go up the mountain").thing == Thing.Shaft && read("go to the cavern").thing == Thing.Wizard
+    assert read("get closer").verb == Verb.Go && read("get close").thing == Thing.Out && read("get back").thing == Thing.Back
+    assert read("take cover").verb == Verb.Hide && read("take the tunnel").verb == Verb.Go
+    assert read("find nell").verb == Verb.Go && read("where am i").verb == Verb.Look && read("what do i do now").verb == Verb.Help
+    assert read("look outside").thing == Thing.Window && read("who am i").thing == Thing.You
+}

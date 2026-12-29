@@ -1,0 +1,418 @@
+/// The lift, as the terminal tells it: up the front of the cliff, the last six strands, and down. And what lies at the foot of it.
+namespace tui
+
+/// Points turned about one of them, in dots that are taller than they are wide.
+fn swung(pts: [f32], cx: f32, cy: f32, turn: f32) -> Vec<f32> {
+    let c = std.f32.cos(turn)
+    let s = std.f32.sin(turn)
+    let q: Vec<f32> = []
+    for i in 0..pts.len() / 2 {
+        let x = pts[i * 2] - cx
+        let y = (pts[i * 2 + 1] - cy) * world.ASPECT
+        q.push(cx + x * c - y * s)
+        q.push(cy + (x * s + y * c) / world.ASPECT)
+    }
+    q
+}
+
+/// What something hangs from, and how far it has swung.
+@derive(Copy)
+struct Hung { x: f32, y: f32, turn: f32 }
+fn Hung.of(h: Hung, pts: [f32]) -> Vec<f32> { swung(pts, h.x, h.y, h.turn) }
+
+/// A spot on the ground, for drawing in metres from there.
+@derive(Copy)
+struct Foot { x: f32, y: f32, kx: f32, ky: f32 }
+fn Foot.pt(f: Foot, x: f32, y: f32) -> (f32, f32) { (f.x + x * f.kx, f.y - y * f.ky) }
+fn Foot.of(f: Foot, q: [f32]) -> Vec<f32> {
+    let o: Vec<f32> = []
+    for i in 0..q.len() / 2 { let e = f.pt(q[i * 2], q[i * 2 + 1]); o.push(e.0); o.push(e.1) }
+    o
+}
+
+/// The cage and who is in it. `x, y` is where its cable is made fast, `k` how large it is, `lift_off` how far his feet are from its floor.
+fn cage(mut p: Page, x: f32, y: f32, k: f32, turn: f32, lift_off: f32) {
+    let w = 20.0 * k
+    let h = 45.0 * k
+    let a = y + 3.0 * k
+    let b = a + h
+    let hung = Hung { x, y, turn }
+    // the back of it, then him, then the front
+    p.poly(hung.of([x - w, a, x + w, a, x + w, b, x - w, b]), .Black, at(12.4))
+    for i in 0..7u64 { let u = x - w + 2.0 * w * (i.to_f32() + 0.5) / 7.0; p.path(hung.of([u, a, u, b]), .Teal, 12.3, false) }
+    let foot = hung.of([x + 1.0, b - 1.0 - lift_off])
+    hero(mut p, Hero { x: foot[0], y: foot[1], tall: 35.0 * k, z: 12.0, flip: true, pose: if lift_off > 1.0 { Pose.Throw } else { Pose.Stand }, step: 0.15, pod: lift_off <= 1.0, warm: true, sword: true, flare: 0.0 })
+    // the lamp under the roof
+    let lamp = hung.of([x - w * 0.55, a + 5.0 * k])
+    p.disc(lamp[0], lamp[1], 2.6 * k, 2.4 * k, .Pink, 11.9)
+    p.disc(lamp[0], lamp[1], 1.4 * k, 1.3 * k, .White, 11.8)
+    for i in 0..4u64 { let u = x - w * 0.72 + i.to_f32() * w * 0.48; p.path(hung.of([u, b - 15.0 * k, u, b]), .Cyan, 11.6, false) }
+    p.path(hung.of([x - w, b - 15.0 * k, x + w, b - 15.0 * k]), .White, 11.6, false)
+    for s in [-1.0f32, 1.0] { p.poly(hung.of([x + s * w - 1.2 * k, a, x + s * w + 1.2 * k, a, x + s * w + 1.2 * k, b, x + s * w - 1.2 * k, b]), .White, at(11.5)) }
+    // floor and roof, with snow on the roof
+    p.poly(hung.of([x - w - 3.0 * k, b - 1.0, x + w + 3.0 * k, b - 1.0, x + w + 3.0 * k, b + 3.4 * k, x - w - 3.0 * k, b + 3.4 * k]), .Pink, at(11.4))
+    p.path(hung.of([x - w - 3.0 * k, b - 1.0, x + w + 3.0 * k, b - 1.0]), .White, 11.3, false)
+    p.poly(hung.of([x - w - 4.0 * k, a - 1.0 * k, x + w + 4.0 * k, a - 1.0 * k, x + w + 4.0 * k, a + 2.6 * k, x - w - 4.0 * k, a + 2.6 * k]), .Pink, at(11.4))
+    p.poly(hung.of([x - w - 4.0 * k, a - 1.0 * k, x - w * 0.6, a - 3.6 * k, x + w * 0.3, a - 2.8 * k, x + w + 4.0 * k, a - 1.0 * k]), .White, at(11.3))
+}
+
+/// The snow before the mine, its edge at `ground`.
+fn snowfield(mut p: Page, ground: f32) {
+    p.poly([0.0, ground, 90.0, ground - 2.0, 170.0, ground - 1.0, 240.0, ground - 3.0, 317.0, ground, 317.0, 240.0, 0.0, 240.0], .White, at(18.0))
+    p.path([0.0, ground, 90.0, ground - 2.0, 170.0, ground - 1.0, 240.0, ground - 3.0, 317.0, ground], .Cyan, 17.9, false)
+}
+
+/// The front of the cliff beside it, `up` dots below where it began.
+fn cliff(mut p: Page, up: f32) {
+    p.poly([0.0, 0.0, 86.0, 0.0, 86.0, 131.0, 0.0, 131.0], .Dusk, at(20.0))
+    let tall: f32 = 46.0
+    let first = (up / tall).to_i64()
+    for r in 0..5u64 {
+        // the same stones come by in the same order every time
+        let n = first - r.to_i64() + 40
+        let y = up - (first - r.to_i64()).to_f32() * tall - tall
+        let e = n.to_u64()
+        let a = 84.0 + 12.0 * rough(e * 7 + 1)
+        let b = 92.0 + 12.0 * rough(e * 7 + 2)
+        let c = 78.0 + 10.0 * rough(e * 7 + 3)
+        let d = 84.0 + 12.0 * rough(e * 7 + 8)
+        p.poly([0.0, y, a, y, b, y + 14.0, c, y + 30.0, d, y + tall, 0.0, y + tall], .Dusk, at(19.6))
+        for i in 0..3u64 {
+            let x0 = i.to_f32() * 28.0 - 4.0 + 6.0 * rough(e * 5 + i)
+            let y0 = y + 4.0 + 12.0 * quick(e * 11 + i * 3)
+            let q: [f32; 10] = [x0, y0, x0 + 24.0, y0 - 3.0 + 4.0 * rough(e + i), x0 + 28.0, y0 + 20.0, x0 + 13.0, y0 + 31.0, x0 - 2.0, y0 + 21.0]
+            p.poly(q[..], if (e + i) % 3 == 0 { Tone.Dusk } else { Tone.Teal }, at(19.5))
+            p.path(q[..], .Cyan, 19.4, true)
+        }
+        // a shelf with snow on it, and ice hanging from that
+        let s = y + 26.0 + 8.0 * quick(e * 13)
+        let x = 18.0 + 30.0 * quick(e * 17)
+        p.poly([x, s, x + 14.0, s - 5.0, x + 38.0, s - 4.0, x + 52.0, s, x + 40.0, s + 3.0, x + 12.0, s + 3.0], .White, at(19.3))
+        for i in 0..5u64 { let u = x + 9.0 + i.to_f32() * 8.0; p.poly([u - 2.0, s + 2.0, u + 2.0, s + 2.0, u + 0.4, s + 7.0 + 9.0 * quick(e * 19 + i)], .Frost, at(19.2)) }
+        p.path([a, y, b, y + 14.0, c, y + 30.0, d, y + tall], .White, 19.1, false)
+    }
+}
+
+/// How many dots of cliff there are to a metre.
+const STEEP: f32 = 24.0
+
+/// What is behind it all: the night, the hills, and the valley with its stoves out.
+fn far_below(mut p: Page, h: f32, t: f32) {
+    sky(mut p, t)
+    peak(mut p, 284.0, 58.0 + h * 1.4, 128.0 + h * 1.4, 150.0, 60.0)
+    peak(mut p, 206.0, 78.0 + h * 1.4, 128.0 + h * 1.4, 120.0, 62.0)
+    let y = 112.0 + h * 0.5
+    p.poly([80.0, y + 1.0, 130.0, y - 2.0, 190.0, y + 1.0, 260.0, y - 3.0, 317.0, y, 317.0, 131.0, 80.0, 131.0], .White, at(40.0))
+    p.path([80.0, y + 1.0, 130.0, y - 2.0, 190.0, y + 1.0, 260.0, y - 3.0, 317.0, y], .Cyan, 39.9, false)
+    let k = 0.56 - 0.022 * h
+    let where: [(f32, f32); 5] = [(222.0, 8.0), (246.0, 5.0), (270.0, 9.0), (292.0, 6.0), (236.0, 15.0)]
+    // here and there somebody still has a candle
+    for i in 0..5u64 { let w = where[i]; house(mut p, w.0, y + w.1, k, i % 3 == 1, t, i * 3 + 1) }
+}
+
+/// The two ropes of it: the one it hangs by, white with frost, and the one that runs back down.
+fn ropes(mut p: Page, x: f32, y: f32, run: f32) {
+    p.poly([x - 1.4, -1.0, x + 1.4, -1.0, x + 1.4, y + 4.0, x - 1.4, y + 4.0], .White, at(13.0))
+    for i in 0..12u64 { let u = y - 6.0 - i.to_f32() * 11.0; if u > 0.0 { p.line(x - 1.0, u, x + 1.0, u + 3.0, .Cyan, 12.9, 12.9); p.poly([x + 1.4, u, x + 3.8, u + 1.0, x + 1.4, u + 4.0], .Frost, at(12.95)) } }
+    p.line(x + 13.0, 0.0, x + 13.0, 131.0, .Cyan, 14.0, 14.0)
+    for i in 0..5u64 { let u = std.f32.fract(run / 34.0 + i.to_f32() / 5.0) * 150.0 - 10.0; p.line(x + 13.0, u, x + 13.0, u + 5.0, .White, 13.9, 13.9) }
+}
+
+fn plummet(mut p: Page, t: f32) {
+    if t < world.STOPS + 0.55 { climbing(mut p, t) } else if t < world.SNAPS + 0.16 { fraying(mut p, t) } else if t < world.HITS { dropping(mut p, t) } else { crashed(mut p, t - world.HITS) }
+}
+
+fn climbing(mut p: Page, t: f32) {
+    let h = world.cage_high(t)
+    let since = t - world.STOPS
+    far_below(mut p, h, t)
+    cliff(mut p, h * STEEP)
+    // the mouth of the mine, and the snow he set off from
+    let ground = 118.0 + h * STEEP
+    if ground < 240.0 {
+        p.poly([30.0, ground, 30.0, ground - 40.0, 40.0, ground - 52.0, 62.0, ground - 52.0, 72.0, ground - 40.0, 72.0, ground], .Black, at(18.0))
+        p.path([30.0, ground, 30.0, ground - 40.0, 40.0, ground - 52.0, 62.0, ground - 52.0, 72.0, ground - 40.0, 72.0, ground], .Pink, 17.9, false)
+        snowfield(mut p, ground)
+    }
+    let shake = if since > 0.0 { std.f32.exp(0.0 - 5.0 * since) } else { 0.0 }
+    let going = t > world.SETS_OFF && since < 0.0
+    let x = 158.0
+    let y = 64.0 - 16.0 * world.smooth(1.0, 6.0, t) + 5.0 * shake * std.f32.sin(since * 26.0) + (if going { std.f32.sin(t * 40.0) * 0.5 } else { 0.0 })
+    let turn = 0.035 * std.f32.sin(t * 2.1) * world.clamp01(t - world.SETS_OFF) + 0.14 * shake * std.f32.sin(since * 13.0)
+    ropes(mut p, x, y, h * STEEP * 2.0)
+    cage(mut p, x, y, 1.12, turn, 0.0)
+    // ice shaken off the rope
+    let much = if since > 0.0 { 40u64 } else if going { 14u64 } else { 0u64 }
+    for i in 0..much {
+        let q = if since > 0.0 { since * (0.7 + quick(i)) } else { std.f32.fract(t * 0.7 + quick(i * 11)) }
+        let u = x + rough(i) * (6.0 + 40.0 * q)
+        let w = quick(i * 5) * y + q * q * 110.0
+        p.dot(u.to_i64(), w.to_i64(), if i % 3 == 0 { CYAN } else { WHITE }, 0.12)
+        if i % 2 == 0 { p.dot(u.to_i64() + 1, w.to_i64(), WHITE, 0.12) }
+    }
+    if since > 0.0 && since < 0.42 { shine(mut p, x, 4.0, 10.0, 34.0 + 30.0 * since, 16, 0.2, .White) }
+}
+
+/// The rope from close to. There are six strands left where the ice has worn it, and he can count them.
+fn fraying(mut p: Page, t: f32) {
+    let last = t >= world.SNAPS
+    let gone: u64 = 0
+    let shock: f32 = 0.0
+    for a in world.PARTS_AT { if t >= a { gone += 1; shock += std.f32.exp(0.0 - 9.0 * (t - a)) } }
+    let sx = std.f32.sin(t * 70.0) * 2.2 * shock
+    let sy = std.f32.sin(t * 57.0) * 1.6 * shock
+    sky(mut p, t)
+    // the ledge at the top, so near, with the wizard's light on it
+    p.poly([188.0, 0.0, 317.0, 0.0, 317.0, 54.0, 286.0, 44.0, 262.0, 32.0, 236.0, 26.0, 214.0, 18.0, 196.0, 12.0], .Teal, at(40.0))
+    p.poly([196.0, 0.0, 317.0, 0.0, 317.0, 10.0, 262.0, 12.0, 226.0, 8.0], .White, at(39.9))
+    p.path([188.0, 0.0, 196.0, 12.0, 214.0, 18.0, 236.0, 26.0, 262.0, 32.0, 286.0, 44.0, 317.0, 54.0], .Cyan, 39.8, false)
+    for i in 0..11u64 { let x = 200.0 + i.to_f32() * 11.0; let y = 13.0 + (x - 196.0) * 0.32; p.poly([x - 3.4, y - 3.0, x + 3.4, y - 1.0, x + 0.6, y + 10.0 + 16.0 * quick(i * 7)], if i % 2 == 0 { Tone.White } else { Tone.Frost }, at(39.7)) }
+    let cx = 126.0 + sx
+    let top = 30.0 + sy
+    let base = 82.0 + sy + 1.6 * gone.to_f32() + (if last { 30.0 * (t - world.SNAPS) / 0.16 } else { 0.0 })
+    let r: f32 = 19.0
+    // whole above and whole below: three fat strands laid round each other, each turn of them bulging at the edge
+    for half in 0..2u64 {
+        let end = if half == 0 { top } else { base }
+        let n: u64 = if half == 0 { 6 } else { 8 }
+        for i in 0..n {
+            let u = if half == 0 { end - 4.0 - (n - 1 - i).to_f32() * 11.0 } else { end + 5.0 + i.to_f32() * 11.0 }
+            // it swells a little where it has begun to come apart
+            let near = if half == 0 { i + 1 == n } else { i == 0 }
+            let w = if near { r + 3.0 } else { r }
+            p.stroke(cx - w, u + 6.0, cx + w, u - 6.0, 15.0, 15.0, .Black, 9.0)
+            p.disc(cx - w, u + 5.4, 6.0, 5.6, .Black, 9.0)
+            p.disc(cx + w, u - 5.4, 6.0, 5.6, .Black, 9.0)
+            p.stroke(cx - w, u + 6.0, cx + w, u - 6.0, 11.0, 11.0, .Cyan, 8.9)
+            p.disc(cx - w, u + 5.4, 4.6, 4.4, .Cyan, 8.9)
+            p.disc(cx + w, u - 5.4, 4.6, 4.4, .Cyan, 8.9)
+            // light along the top of each, and the yarns in it
+            p.stroke(cx - w, u + 3.4, cx + w * 0.9, u - 7.6, 3.4, 3.4, .White, 8.8)
+            for j in 0..6u64 { let x = cx - w + 3.0 + j.to_f32() * w * 0.36; let y = u + 6.0 - (x - cx + w) / w * 6.0; p.line(x, y + 2.6, x + 4.0, y - 0.4, .White, 8.7, 8.7) }
+        }
+    }
+    // the ice on it
+    for i in 0..4u64 {
+        let y = [4.0f32, 17.0, 100.0, 116.0][i] + (if i < 2 { sy } else { sy + base - 82.0 })
+        let s = if i % 2 == 0 { -1.0f32 } else { 1.0f32 }
+        p.poly([cx + s * (r - 7.0), y - 5.0, cx + s * (r + 6.0), y - 3.0, cx + s * (r + 7.0), y + 4.0, cx + s * (r + 3.0), y + 17.0, cx + s * (r - 1.0), y + 5.0, cx + s * (r - 9.0), y + 3.0], .White, at(8.5))
+        p.path([cx + s * (r - 7.0), y - 5.0, cx + s * (r + 6.0), y - 3.0, cx + s * (r + 7.0), y + 4.0, cx + s * (r + 3.0), y + 17.0, cx + s * (r - 1.0), y + 5.0, cx + s * (r - 9.0), y + 3.0], .Cyan, 8.4, true)
+    }
+    // the strands. What goes, goes from the outside in
+    let order: [u64; 6] = [0, 5, 1, 4, 3, 2]
+    // a loose yarn or two that went long ago
+    for s in [-1.0f32, 1.0] { p.path([cx + s * 15.0, top + 4.0, cx + s * 21.0, top + 10.0, cx + s * 23.0, top + 17.0], .Cyan, 8.25, false); p.path([cx + s * 13.0, base - 3.0, cx + s * 20.0, base - 8.0, cx + s * 21.0, base - 14.0], .White, 8.25, false) }
+    for i in 0..6u64 {
+        let u = order[i].to_f32() - 2.5
+        let x0 = cx + u * 6.4
+        let q = t - world.PARTS_AT[i]
+        if q < 0.0 {
+            // the fewer there are, the thinner each is drawn
+            let w = std.f32.max(5.4 - 0.5 * gone.to_f32(), 2.6)
+            let hum = shock * std.f32.sin(t * 90.0 + u) * 1.4
+            let mid = (top + base) * 0.5
+            p.stroke(x0, top + 3.0, x0 * 0.9 + cx * 0.1 + hum, mid, w + 2.0, w + 1.0, .Black, 8.2)
+            p.stroke(x0 * 0.9 + cx * 0.1 + hum, mid, x0, base - 3.0, w + 1.0, w + 2.0, .Black, 8.2)
+            p.stroke(x0, top + 3.0, x0 * 0.9 + cx * 0.1 + hum, mid, w, w - 0.6, .White, 8.1)
+            p.stroke(x0 * 0.9 + cx * 0.1 + hum, mid, x0, base - 3.0, w - 0.6, w, .White, 8.1)
+            for j in 0..6u64 { let y = top + 7.0 + j.to_f32() * (base - top - 12.0) / 6.0; p.line(x0 - w * 0.4, y + 3.0, x0 + w * 0.3, y, .Cyan, 8.0, 8.0) }
+            continue
+        }
+        // it springs away from the others
+        let out = if u < 0.0 { -1.0f32 } else { 1.0f32 }
+        let open = world.smooth(0.0, 0.10, q) * (1.0 + 0.5 * std.f32.exp(0.0 - 4.0 * q) * std.f32.sin(q * 30.0))
+        for half in 0..2u64 {
+            let from = if half == 0 { top + 3.0 } else { base - 3.0 }
+            let way = if half == 0 { 1.0f32 } else { -1.0f32 }
+            let ax = x0
+            let ay = from
+            let turn = 0.0
+            for j in 0..7u64 {
+                turn += open * (0.16 + 0.10 * j.to_f32())
+                let bx = ax + out * std.f32.sin(turn) * 7.0
+                let by = ay + way * std.f32.cos(turn) * 5.0
+                p.stroke(ax, ay, bx, by, 4.6 - 0.4 * j.to_f32(), 4.2 - 0.4 * j.to_f32(), .Black, 7.9)
+                p.stroke(ax, ay, bx, by, 3.2 - 0.3 * j.to_f32(), 2.9 - 0.3 * j.to_f32(), if j % 2 == 0 { Tone.White } else { Tone.Cyan }, 7.8)
+                ax = bx
+                ay = by
+            }
+        }
+        let mid = (top + base) * 0.5
+        if q < 0.34 { shine(mut p, x0, mid, 6.0 + 40.0 * q, 24.0 + 90.0 * q, if last { 24 } else { 14 }, u, if last { Tone.Pink } else { Tone.White }) }
+        for j in 0..16u64 {
+            if q > 0.9 { break }
+            let a = quick(i * 31 + j) * PI * 2.0
+            let v = 30.0 + 90.0 * quick(i * 17 + j * 3)
+            let x = (x0 + std.f32.cos(a) * v * q).to_i64()
+            let y = (mid + std.f32.sin(a) * v * q * 0.8 + 90.0 * q * q).to_i64()
+            p.dot(x, y, if j % 3 == 0 { CYAN } else { WHITE }, 0.2)
+            p.dot(x + 1, y, if j % 3 == 0 { CYAN } else { WHITE }, 0.2)
+        }
+    }
+    // and who is counting: he looks up at it from the cage, far below
+    let y = 142.0 + base - 82.0
+    p.poly([196.0, y - 52.0, 317.0, y - 60.0, 317.0, 131.0, 188.0, 131.0], .Black, at(6.0))
+    p.path([317.0, y - 60.0, 196.0, y - 52.0, 188.0, 131.0], .Pink, 5.9, false)
+    p.path([317.0, y - 57.0, 199.0, y - 49.0, 191.0, 131.0], .White, 5.9, false)
+    hero(mut p, Hero { x: 258.0, y: y + 34.0, tall: 88.0, z: 5.0, flip: false, pose: .Stand, step: 0.0, pod: false, warm: true, sword: false, flare: 0.0 })
+    for i in 0..5u64 { let x = 206.0 + i.to_f32() * 25.0; p.poly([x, y - 52.6 - i.to_f32() * 1.6, x + 3.0, y - 52.8 - i.to_f32() * 1.6, x + 1.0, 131.0, x - 2.6, 131.0], .White, at(4.6)); p.line(x + 3.0, y - 52.0 - i.to_f32() * 1.6, x + 1.0, 131.0, .Cyan, 4.5, 4.5) }
+}
+fn dropping(mut p: Page, t: f32) {
+    let q = t - world.SNAPS
+    let h = world.cage_high(t)
+    far_below(mut p, h, t)
+    cliff(mut p, h * STEEP)
+    let x = 158.0
+    let y = 42.0 + 4.0 * q
+    let turn = 0.0 - 0.16 * q * q + 0.03 * std.f32.sin(t * 19.0)
+    // everything that is not the cage goes up, and fast
+    let v = world.clamp01(q * 1.2)
+    for i in 0..44u64 {
+        let u = quick(i * 7) * 317.0
+        let long = 6.0 + 44.0 * v * quick(i * 5 + 1)
+        let w = 150.0 - std.f32.fract(quick(i * 3) + q * q * 4.0 + q * 0.6) * 190.0
+        p.line(u, w, u, w + long, if i % 3 == 0 { Tone.White } else { Tone.Cyan }, 16.0, 16.0)
+    }
+    // what is left of the rope trails after it
+    let ax = x
+    let ay = y + 2.0
+    for j in 0..14u64 {
+        let k = j.to_f32()
+        let bx = x + std.f32.sin(k * 0.8 - q * 22.0) * (2.0 + k * 1.3) - turn * k * 5.0
+        let by = ay - 5.2
+        p.stroke(ax, ay, bx, by, 2.8, 2.6, .White, 11.0)
+        ax = bx
+        ay = by
+    }
+    for j in 0..5u64 { let a = -2.2 + j.to_f32() * 0.32; p.line(ax, ay, ax + std.f32.cos(a) * 9.0, ay + std.f32.sin(a) * 7.0, .White, 11.0, 11.0) }
+    // the ground
+    let ground = y + 3.0 * 1.12 + 45.0 * 1.12 + 5.0 + h * STEEP
+    if ground < 200.0 {
+        snowfield(mut p, ground)
+    }
+    cage(mut p, x, y, 1.12, turn, 9.0 * world.smooth(0.05, 0.7, q))
+}
+
+/// One white burst, and then nothing.
+fn crashed(mut p: Page, q: f32) {
+    if q > 0.34 { return }
+    let k = q / 0.34
+    for ring in 0..3u64 {
+        let pts: Vec<f32> = []
+        let far = (118.0 - 34.0 * ring.to_f32()) * (0.8 + 0.4 * k) * (if ring == 0 { 1.0f32 } else { 1.0 - 0.5 * k })
+        for i in 0..28u64 {
+            let a = i.to_f32() / 28.0 * PI * 2.0 + 0.11
+            let r = if i % 2 == 0 { far * (0.86 + 0.3 * quick(i * 5 + ring)) } else { far * 0.52 }
+            pts.push(158.0 + std.f32.cos(a) * r)
+            pts.push(94.0 + std.f32.sin(a) * r * 0.72)
+        }
+        p.poly(pts, if ring == 0 { Tone.White } else if ring == 1 { Tone.Pink } else { Tone.Black }, at(9.0 - ring.to_f32()))
+    }
+    for i in 0..60u64 {
+        let a = quick(i * 3) * PI * 2.0
+        let r = 40.0 + 130.0 * k * quick(i * 5 + 3)
+        let x = 158.0 + std.f32.cos(a) * r
+        let y = 94.0 + std.f32.sin(a) * r * 0.7
+        p.line(x, y, x + std.f32.cos(a) * 7.0, y + std.f32.sin(a) * 5.0, if i % 3 == 0 { Tone.Cyan } else { Tone.White }, 5.0, 5.0)
+    }
+}
+
+// ---- afterwards ---------------------------------------------------------------------------------
+
+/// What is left of the cage, at the foot of its frame.
+fn wreck(mut p: Page) {
+    let l = world.LIFT
+    let b = world.project(v(l.x, 0.0, l.z + 0.75))
+    let kx = world.FOCAL / b.z
+    let foot = Foot { x: b.x, y: b.y, kx, ky: kx / world.ASPECT }
+    // the hole it made
+    p.poly(foot.of([-1.75, -0.12, -1.35, 0.22, -0.95, 0.10, -0.6, 0.34, 0.1, 0.26, 0.7, 0.38, 1.15, 0.14, 1.6, 0.24, 1.9, -0.10, 1.2, -0.42, -1.1, -0.44]), .White, at(b.z - 0.1))
+    p.path(foot.of([-1.75, -0.12, -1.35, 0.22, -0.95, 0.10, -0.6, 0.34, 0.1, 0.26, 0.7, 0.38, 1.15, 0.14, 1.6, 0.24, 1.9, -0.10]), .Cyan, b.z - 0.12, false)
+    p.poly(foot.of([-1.05, 0.02, -0.7, 0.14, 0.75, 0.16, 1.15, -0.02, 0.7, -0.20, -0.75, -0.20]), .Black, at(b.z - 0.15))
+    // bars, every way but up
+    let bars: [(f32, f32, f32, f32, f32, f32); 9] = [
+        (-0.80, 0.05, -1.05, 0.62, -0.86, 1.02), (-0.58, 0.05, -0.74, 0.70, -0.42, 0.98), (-0.34, 0.05, -0.52, 0.50, -0.30, 0.86), (-0.08, 0.05, 0.12, 0.44, -0.08, 0.78), (0.16, 0.05, 0.38, 0.42, 0.30, 0.66)
+        (0.40, 0.05, 0.66, 0.36, 0.58, 0.55), (0.62, 0.05, 0.96, 0.40, 1.18, 0.86), (0.76, 0.05, 1.20, 0.28, 1.52, 0.46), (-0.90, 0.05, -1.32, 0.34, -1.52, 0.74)
+    ]
+    for i in 0..9u64 {
+        let q = bars[i]
+        let e = foot.pt(q.0, q.1)
+        let m = foot.pt(q.2, q.3)
+        let o = foot.pt(q.4, q.5)
+        for n in 0..2u64 { let w = if n == 0 { 3.2f32 } else { 1.6f32 }; let tone = if n == 0 { Tone.Black } else if i % 3 == 1 { Tone.Cyan } else { Tone.White }; let z = b.z - 0.20 - n.to_f32() * 0.02; p.stroke(e.0, e.1, m.0, m.1, w, w, tone, z); p.stroke(m.0, m.1, o.0, o.1, w, w, tone, z) }
+    }
+    // the floor on its edge, the roof on top of that, and a bank of snow against them
+    p.poly(foot.of([-1.00, 0.16, 0.78, 0.40, 0.86, 0.26, -0.94, 0.0]), .Pink, at(b.z - 0.26))
+    p.path(foot.of([-1.00, 0.16, 0.78, 0.40, 0.86, 0.26, -0.94, 0.0]), .White, b.z - 0.27, true)
+    p.poly(foot.of([-0.86, 1.10, 0.98, 0.52, 1.06, 0.66, -0.78, 1.26]), .White, at(b.z - 0.28))
+    p.poly(foot.of([-0.86, 1.10, 0.98, 0.52, 0.95, 0.42, -0.89, 1.00]), .Pink, at(b.z - 0.29))
+    // the rope came down after it
+    let c = foot.pt(-0.05, 1.02)
+    for i in 0..5u64 {
+        let k = i.to_f32()
+        let r = 13.0 - k * 1.2
+        for j in 0..22u64 {
+            let a0 = j.to_f32() / 22.0 * PI * 2.0
+            let a1 = (j + 1).to_f32() / 22.0 * PI * 2.0
+            let x = c.0 + rough(i * 3) * 3.0
+            let y = c.1 - k * 2.0
+            p.line(x + std.f32.cos(a0) * r, y + std.f32.sin(a0) * r * 0.34, x + std.f32.cos(a1) * r, y + std.f32.sin(a1) * r * 0.34, if (i + j / 3) % 2 == 0 { Tone.White } else { Tone.Cyan }, b.z - 0.32 - k * 0.01, b.z - 0.32 - k * 0.01)
+        }
+    }
+    // and one end of it is still up there
+    let a = world.project(v(l.x - 0.42, 5.2, l.z - 0.3))
+    let e = world.project(v(l.x - 0.42, 3.7, l.z - 0.2))
+    p.line(a.x, std.f32.max(a.y, 0.0), e.x, e.y, .White, e.z, e.z)
+    for i in 0..5u64 { let u = -1.0 + i.to_f32() * 0.5; p.line(e.x, e.y, e.x + u * 5.0, e.y + 5.0 + 2.0 * (1.0 - u * u), if i % 2 == 0 { Tone.White } else { Tone.Cyan }, e.z, e.z) }
+}
+
+/// The hero, flat on his back in the snow. `x, y` is the small of it.
+pub fn sprawled(mut p: Page, x: f32, y: f32, s: f32, z: f32, pod: bool, warm: bool) {
+    let r = Rig { x, y, s, flip: false, ox: 0.0, oy: 0.0 }
+    // where he has pressed into it
+    shape(mut p, r, [-40.0, 2.0, -30.0, -7.0, -8.0, -9.0, 20.0, -7.0, 40.0, -1.0, 34.0, 6.0, 4.0, 8.0, -26.0, 8.0], .Cyan, z + 0.04)
+    limb(mut p, r, 0.0, -3.0, 14.0, -5.0, 8.4, 6.8, .Pink, z)
+    limb(mut p, r, 14.0, -5.0, 28.0, -1.0, 6.8, 5.4, .Pink, z)
+    limb(mut p, r, 28.0, -0.6, 30.5, -6.0, 4.6, 3.6, .Pink, z)
+    limb(mut p, r, 0.0, -1.0, 12.0, -13.0, 7.6, 6.4, .Pink, z - 0.02)
+    limb(mut p, r, 12.0, -13.0, 21.0, 1.0, 6.2, 5.0, .Pink, z - 0.02)
+    limb(mut p, r, 20.0, 1.6, 26.0, 2.2, 3.8, 3.2, .Pink, z - 0.02)
+    shape(mut p, r, [2.0, -7.6, 2.0, 3.0, -9.0, 4.0, -18.0, 0.6, -19.0, -5.0, -14.0, -8.8], .Pink, z - 0.04)
+    limb(mut p, r, 1.4, -7.0, 1.0, 3.0, 1.3, 1.3, .White, z - 0.05)
+    // head
+    blob(mut p, r, -25.0, -3.4, 8.2, 7.0, .White, z - 0.05)
+    shape(mut p, r, [-21.0, -9.4, -27.0, -10.6, -32.4, -7.0, -33.0, -1.0, -29.0, 2.4, -25.4, 0.6, -28.0, -3.4, -24.0, -6.4], .Black, z - 0.06)
+    for i in 0..2u64 { let d = if i == 0 { 1.5f32 } else { -1.5f32 }; limb(mut p, r, -25.4, -3.2 - d, -22.4, -3.2 + d, 1.0, 1.0, .Black, z - 0.07) }
+    limb(mut p, r, -22.6, 0.9, -20.8, 1.8, 1.0, 1.0, .Black, z - 0.07)
+    // one arm out over his head, and what fell from it
+    limb(mut p, r, -14.0, 1.0, -26.0, 7.0, 5.4, 4.6, .Pink, z - 0.08)
+    limb(mut p, r, -26.0, 7.0, -36.0, 6.4, 4.6, 4.0, .Pink, z - 0.08)
+    blob(mut p, r, -38.6, 6.2, 2.7, 2.4, .White, z - 0.09)
+    limb(mut p, r, -44.0, 10.0, -78.0, 5.6, 5.6, 3.2, .Black, z - 0.09)
+    limb(mut p, r, -46.4, 5.4, -48.2, 14.4, 3.8, 3.8, .Black, z - 0.09)
+    limb(mut p, r, -44.0, 10.0, -38.6, 10.8, 4.0, 4.0, .Black, z - 0.09)
+    limb(mut p, r, -45.0, 9.9, -76.6, 5.8, 3.0, 1.4, .White, z - 0.10)
+    limb(mut p, r, -46.5, 6.4, -48.0, 13.4, 1.6, 1.6, .White, z - 0.11)
+    limb(mut p, r, -44.6, 10.0, -39.6, 10.7, 1.8, 1.8, .Pink, z - 0.11)
+    if pod {
+        blob(mut p, r, 13.0, 9.6, 5.2, 4.2, .Black, z - 0.10)
+        blob(mut p, r, 13.0, 9.6, 4.2, 3.4, if warm { Tone.Blush } else { Tone.Frost }, z - 0.11)
+        limb(mut p, r, 8.6, 9.6, 17.4, 9.6, 1.3, 1.3, .White, z - 0.12)
+    }
+}
+
+/// The chute, as the picture has it. The real one is further round the wall than the painter could see from his stool, so he moved it.
+pub const DINNERS: world.P3 = world.P3 { x: 3.16, y: 0.94, z: -6.45 }
+/// Where dinners go down to the lower works. `gape` is how far its flap is open.
+pub fn hatchway(mut p: Page, gape: f32) {
+    let c = DINNERS
+    let f = c.z + 0.30
+    let y0 = c.y - 0.30
+    let y1 = c.y + 0.30
+    p.wall(c.x - 0.27, y0 + 0.03, c.x + 0.27, y1 - 0.04, f + 0.02, .Black)
+    // it hangs from the top, and swings in
+    let foot = world.mix(y0 + 0.03, y1 - 0.12, world.clamp01(gape))
+    p.wall(c.x - 0.25, foot, c.x + 0.25, y1 - 0.05, f + 0.03, if gape > 0.5 { Tone.Rose } else { Tone.Pink })
+    p.frame(c.x - 0.25, foot, c.x + 0.25, y1 - 0.05, f + 0.04, .White)
+    if gape < 0.5 { p.edge(v(c.x - 0.08, foot + 0.10, f + 0.05), v(c.x + 0.08, foot + 0.10, f + 0.05), .White) }
+}

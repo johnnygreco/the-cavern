@@ -1,0 +1,60 @@
+/// One world, two renderers. Everything in the game is authored in *picture space*:
+/// a pixel of the CGA picture plus a depth in metres. The CGA painter draws the pixel;
+/// the film studio unprojects the same pixel to a real place.
+namespace world
+
+@derive(Copy)
+pub struct P3 { pub x: f32, pub y: f32, pub z: f32 }
+
+pub fn p3(x: f32, y: f32, z: f32) -> P3 { P3 { x, y, z } }
+pub fn P3.add(a: P3, b: P3) -> P3 { p3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn P3.sub(a: P3, b: P3) -> P3 { p3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn P3.mul(a: P3, k: f32) -> P3 { p3(a.x * k, a.y * k, a.z * k) }
+pub fn P3.dot(a: P3, b: P3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn P3.length(a: P3) -> f32 { std.f32.sqrt(a.dot(a)) }
+pub fn P3.lerp(a: P3, b: P3, t: f32) -> P3 { a.add(b.sub(a).mul(t)) }
+
+/// The picture is 317 x 130 CGA pixels. A CGA pixel is 1.2 times taller than it is wide.
+pub const ASPECT: f32 = 1.2
+/// Focal length of the matched camera in CGA pixels: a 60 degree horizontal view.
+pub const FOCAL: f32 = 274.5
+pub const CENTER_X: f32 = 158.5
+pub const CENTER_Y: f32 = 65.0
+/// The matched camera stands at eye height, level, looking down -Z.
+pub const EYE_Y: f32 = 1.6
+
+/// Where picture pixel (px, py) lies at `depth` metres in front of the matched camera.
+pub fn unproject(px: f32, py: f32, depth: f32) -> P3 {
+    p3((px - CENTER_X) / FOCAL * depth, EYE_Y - (py - CENTER_Y) * ASPECT / FOCAL * depth, 0.0 - depth)
+}
+
+/// Inverse of `unproject`: x and y are picture pixels, z is depth.
+pub fn project(p: P3) -> P3 {
+    let d = std.f32.max(0.0 - p.z, 0.05)
+    p3(CENTER_X + p.x / d * FOCAL, CENTER_Y - (p.y - EYE_Y) / d * FOCAL / ASPECT, d)
+}
+
+pub fn clamp01(x: f32) -> f32 { std.f32.min(std.f32.max(x, 0.0), 1.0) }
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = clamp01((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How a spike is painted: distant ice, a bare outline, a pale ridge, near ice, or the dark.
+@derive(Copy, Eq)
+pub enum Ink { Far, Line, Pale, Near, Dark }
+
+/// A triangle in the picture and a spire in the cave.
+@derive(Copy)
+pub struct Spike {
+    pub ax: f32, pub ay: f32
+    pub lx: f32, pub ly: f32
+    pub rx: f32, pub ry: f32
+    pub depth: f32
+    pub ink: Ink
+}
+
+fn sp(ink: Ink, depth: f32, lx: f32, ly: f32, ax: f32, ay: f32, rx: f32, ry: f32) -> Spike {
+    Spike { ax, ay, lx, ly, rx, ry, depth, ink }
+}

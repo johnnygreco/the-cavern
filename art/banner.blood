@@ -1,0 +1,588 @@
+/// The banner of the game and the mark of its studio, drawn in Blood, in the four colours the game is played in.
+/// There is no red among them, so the studio brought its own: whatever is red here is blood, and nothing else is.
+///   blood run art/banner.blood --release -- banner N     N moments of the banner's loop, as raw RGB, 480 x 200 each
+///   blood run art/banner.blood --release -- logo N       the studio's name, 200 x 80
+///   blood run art/banner.blood --release -- mark N       the O alone, 64 x 64
+/// `art/make.sh` turns them into pictures.
+namespace banner
+
+@derive(Copy, Eq)
+enum Tone { Black, Cyan, Pink, White, Red, Teal, Rose, Frost, Blush, Dusk, Haze }
+
+@inline
+fn ink(t: Tone, x: i64, y: i64) -> u8 {
+    let odd = (x + y) % 2 == 1
+    match t {
+        .Black => 0
+        .Cyan => 1
+        .Pink => 2
+        .White => 3
+        .Red => 4
+        .Teal => if odd { 1 } else { 0 }
+        .Rose => if odd { 2 } else { 0 }
+        .Frost => if odd { 1 } else { 3 }
+        .Blush => if odd { 2 } else { 3 }
+        .Dusk => if odd && y % 2 == 0 { 1 } else { 0 }
+        .Haze => if odd && y % 2 == 0 { 1 } else { 3 }
+    }
+}
+
+struct Art { w: i64, h: i64, dots: Vec<u8> }
+fn Art.new(w: i64, h: i64) -> Art { Art { w, h, dots: Vec.filled<u8>((w * h).to_u64(), 0) } }
+@inline
+fn Art.get(a: Art, x: i64, y: i64) -> u8 { if x < 0 || y < 0 || x >= a.w || y >= a.h { 0 } else { a.dots[(y * a.w + x).to_u64()] } }
+@inline
+fn Art.set(mut a: Art, x: i64, y: i64, c: u8) { if x >= 0 && y >= 0 && x < a.w && y < a.h { a.dots[(y * a.w + x).to_u64()] = c } }
+fn Art.dot(mut a: Art, x: i64, y: i64, t: Tone) { if x >= 0 && y >= 0 { a.set(x, y, ink(t, x, y)) } }
+
+fn Art.poly(mut a: Art, pts: [f32], t: Tone) {
+    let n = pts.len() / 2
+    let cross: Vec<f32> = []
+    for y in 0..a.h {
+        let fy = y.to_f32() + 0.5
+        cross.clear()
+        for i in 0..n {
+            let j = (i + 1) % n
+            let ay = pts[i * 2 + 1]
+            let by = pts[j * 2 + 1]
+            if (ay <= fy) == (by <= fy) { continue }
+            cross.push(pts[i * 2] + (fy - ay) / (by - ay) * (pts[j * 2] - pts[i * 2]))
+        }
+        for i in 1..cross.len() {
+            let v = cross[i]
+            let j = i
+            while j > 0 && cross[j - 1] > v { cross[j] = cross[j - 1]; j -= 1 }
+            cross[j] = v
+        }
+        for k in 0..cross.len() / 2 {
+            for x in std.f32.ceil(cross[k * 2] - 0.5).to_i64()..std.f32.ceil(cross[k * 2 + 1] - 0.5).to_i64() { a.dot(x, y, t) }
+        }
+    }
+}
+fn Art.line(mut a: Art, ax: f32, ay: f32, bx: f32, by: f32, t: Tone) {
+    let n = std.f32.clamp(std.f32.ceil(std.f32.max(std.f32.abs(bx - ax), std.f32.abs(by - ay))), 1.0, 900.0).to_u64()
+    for i in 0..n + 1 {
+        let k = i.to_f32() / n.to_f32()
+        a.dot(std.f32.floor(ax + (bx - ax) * k + 0.01).to_i64(), std.f32.floor(ay + (by - ay) * k + 0.01).to_i64(), t)
+    }
+}
+fn Art.path(mut a: Art, pts: [f32], t: Tone, closed: bool) {
+    let n = pts.len() / 2
+    for i in 0..n {
+        if i + 1 == n && !closed { break }
+        let k = (i + 1) % n
+        a.line(pts[i * 2], pts[i * 2 + 1], pts[k * 2], pts[k * 2 + 1], t)
+    }
+}
+fn Art.stroke(mut a: Art, ax: f32, ay: f32, bx: f32, by: f32, w0: f32, w1: f32, t: Tone) {
+    let dx = bx - ax
+    let dy = by - ay
+    let l = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.01)
+    let nx = 0.0 - dy / l * 0.5
+    let ny = dx / l * 0.5
+    let q: [f32; 8] = [ax + nx * w0, ay + ny * w0, bx + nx * w1, by + ny * w1, bx - nx * w1, by - ny * w1, ax - nx * w0, ay - ny * w0]
+    a.poly(q[..], t)
+}
+fn Art.disc(mut a: Art, cx: f32, cy: f32, rx: f32, ry: f32, t: Tone) {
+    for y in std.f32.floor(cy - ry).to_i64()..std.f32.ceil(cy + ry).to_i64() + 1 {
+        let v = (y.to_f32() + 0.5 - cy) / ry
+        if v * v > 1.0 { continue }
+        let h = rx * std.f32.sqrt(1.0 - v * v)
+        for x in std.f32.ceil(cx - h - 0.5).to_i64()..std.f32.ceil(cx + h - 0.5).to_i64() { a.dot(x, y, t) }
+    }
+}
+
+/// Where a shape goes: its own (ox, oy) lands on (x, y), stretched by kx and ky.
+@derive(Copy)
+struct Spot { x: f32, y: f32, kx: f32, ky: f32, ox: f32 = 0.0, oy: f32 = 0.0 }
+fn Spot.px(s: Spot, x: f32) -> f32 { s.x + (x - s.ox) * s.kx }
+fn Spot.py(s: Spot, y: f32) -> f32 { s.y + (y - s.oy) * s.ky }
+fn Art.put(mut a: Art, s: Spot, pts: [f32], t: Tone) {
+    let q: Vec<f32> = []
+    for i in 0..pts.len() / 2 { q.push(s.px(pts[i * 2])); q.push(s.py(pts[i * 2 + 1])) }
+    a.poly(q, t)
+}
+
+@overflow(wrap)
+fn rough(k: u64) -> f32 {
+    let x = (k * 2654435761 + 1013904223) & 0xffffffff
+    x = ((x ^ (x >> 15)) * 2246822519) & 0xffffffff
+    ((x ^ (x >> 13)) & 0xffff).to_f32() / 65535.0
+}
+
+// ---- small letters: seven rows, as a terminal of the time would have drawn them -------------------
+
+fn glyph(c: u8) -> str {
+    match c {
+        65 => ".####. ##..## ##..## ###### ##..## ##..## ##..##"
+        66 => "#####. ##..## ##..## #####. ##..## ##..## #####."
+        67 => ".####. ##..## ##.... ##.... ##.... ##..## .####."
+        68 => "####.. ##.##. ##..## ##..## ##..## ##.##. ####.."
+        69 => "###### ##.... ##.... #####. ##.... ##.... ######"
+        70 => "###### ##.... ##.... #####. ##.... ##.... ##...."
+        71 => ".####. ##..## ##.... ##.### ##..## ##..## .#####"
+        72 => "##..## ##..## ##..## ###### ##..## ##..## ##..##"
+        73 => "#### .##. .##. .##. .##. .##. ####"
+        76 => "##.... ##.... ##.... ##.... ##.... ##.... ######"
+        77 => "##...## ###.### ####### ##.#.## ##...## ##...## ##...##"
+        78 => "##..## ###.## ###### ##.### ##..## ##..## ##..##"
+        79 => ".####. ##..## ##..## ##..## ##..## ##..## .####."
+        80 => "#####. ##..## ##..## #####. ##.... ##.... ##...."
+        82 => "#####. ##..## ##..## #####. ##.##. ##..## ##..##"
+        83 => ".####. ##..## ##.... .####. ....## ##..## .####."
+        84 => "###### ..##.. ..##.. ..##.. ..##.. ..##.. ..##.."
+        85 => "##..## ##..## ##..## ##..## ##..## ##..## .####."
+        86 => "##..## ##..## ##..## ##..## ##..## .####. ..##.."
+        87 => "##...## ##...## ##...## ##.#.## ####### ###.### ##...##"
+        88 => "##..## ##..## .####. ..##.. .####. ##..## ##..##"
+        89 => "##..## ##..## .####. ..##.. ..##.. ..##.. ..##.."
+        48 => ".####. ##..## ##.### ###### ###.## ##..## .####."
+        49 => "..##.. .###.. ..##.. ..##.. ..##.. ..##.. ######"
+        53 => "###### ##.... #####. ....## ....## ##..## .####."
+        54 => "..###. .##... ##.... #####. ##..## ##..## .####."
+        58 => ".. ## ## .. ## ## .."
+        46 => ".. .. .. .. .. ## ##"
+        62 => "##... .##.. ..##. ...## ..##. .##.. ##..."
+        _ => "... ... ... ... ... ... ..."
+    }
+}
+/// Writes, and says where the next letter would go. `kx` and `ky` stretch.
+fn Art.text(mut a: Art, x: i64, y: i64, s: str, t: Tone, kx: i64, ky: i64) -> i64 {
+    let at = x
+    for i in 0..s.len() {
+        let g = glyph(s.byte(i))
+        let w = (g.len() + 1) / 7 - 1
+        for r in 0..7u64 { for c in 0..w {
+            if g.byte(r * (w + 1) + c) != 35 { continue }
+            for v in 0..ky { for u in 0..kx { a.dot(at + c.to_i64() * kx + u, y + r.to_i64() * ky + v, t) } }
+        } }
+        at += (w.to_i64() + 1) * kx
+    }
+    at
+}
+/// The same with the dark kept off it, for where it snows.
+fn Art.note(mut a: Art, x: i64, y: i64, s: str, t: Tone, kx: i64, ky: i64) {
+    for v in -2i64..3 { for u in -4i64..5 { let _ = a.text(x + u, y + v, s, .Black, kx, ky) } }
+    let _ = a.text(x, y, s, t, kx, ky)
+}
+fn wide(s: str) -> i64 {
+    let at: i64 = 0
+    for i in 0..s.len() { at += (glyph(s.byte(i)).len().to_i64() + 1) / 7 }
+    at - 1
+}
+
+// ---- big letters: cut from ice, and every V is a tooth ---------------------------------------------
+
+/// One letter in a box a hundred by a hundred; what hangs below it is an icicle.
+fn cut(mut a: Art, c: u8, x: f32, y: f32, w: f32, h: f32) {
+    let b = Spot { x, y, kx: w / 100.0, ky: h / 100.0 }
+    match c {
+        67 => {
+            a.put(b, [0.0, 20.0, 18.0, 0.0, 36.0, 0.0, 36.0, 100.0, 27.0, 122.0, 18.0, 100.0, 0.0, 80.0], .White)
+            a.put(b, [18.0, 0.0, 100.0, 0.0, 100.0, 40.0, 72.0, 21.0, 30.0, 21.0], .White)
+            a.put(b, [18.0, 79.0, 76.0, 79.0, 100.0, 62.0, 96.0, 100.0, 18.0, 100.0], .White)
+        }
+        65 => {
+            a.put(b, [32.0, 0.0, 58.0, 0.0, 33.0, 100.0, 15.0, 118.0, 0.0, 100.0], .White)
+            a.put(b, [42.0, 0.0, 68.0, 0.0, 100.0, 100.0, 85.0, 124.0, 67.0, 100.0], .White)
+            a.put(b, [20.0, 60.0, 80.0, 60.0, 84.0, 77.0, 16.0, 77.0], .White)
+        }
+        86 => a.put(b, [0.0, 0.0, 33.0, 0.0, 41.0, 22.0, 50.0, 31.0, 59.0, 22.0, 67.0, 0.0, 100.0, 0.0, 88.0, 38.0, 71.0, 88.0, 50.0, 142.0, 29.0, 88.0, 12.0, 38.0], .White)
+        69 => {
+            a.put(b, [0.0, 0.0, 36.0, 0.0, 36.0, 100.0, 18.0, 126.0, 0.0, 100.0], .White)
+            a.put(b, [0.0, 0.0, 100.0, 0.0, 100.0, 34.0, 80.0, 21.0, 0.0, 21.0], .White)
+            a.put(b, [0.0, 39.0, 84.0, 39.0, 72.0, 59.0, 0.0, 59.0], .White)
+            a.put(b, [0.0, 79.0, 78.0, 79.0, 100.0, 66.0, 100.0, 100.0, 0.0, 100.0], .White)
+        }
+        82 => {
+            a.put(b, [0.0, 0.0, 36.0, 0.0, 36.0, 100.0, 18.0, 120.0, 0.0, 100.0], .White)
+            a.put(b, [0.0, 0.0, 80.0, 0.0, 100.0, 17.0, 100.0, 21.0, 0.0, 21.0], .White)
+            a.put(b, [66.0, 0.0, 80.0, 0.0, 100.0, 17.0, 100.0, 44.0, 80.0, 62.0, 66.0, 62.0], .White)
+            a.put(b, [0.0, 43.0, 84.0, 43.0, 84.0, 62.0, 0.0, 62.0], .White)
+            a.put(b, [44.0, 60.0, 78.0, 60.0, 100.0, 100.0, 90.0, 128.0, 66.0, 100.0], .White)
+        }
+        78 => {
+            a.put(b, [0.0, 0.0, 34.0, 0.0, 34.0, 100.0, 17.0, 124.0, 0.0, 100.0], .White)
+            a.put(b, [66.0, 0.0, 100.0, 0.0, 100.0, 100.0, 83.0, 118.0, 66.0, 100.0], .White)
+            a.put(b, [0.0, 0.0, 34.0, 0.0, 100.0, 78.0, 100.0, 100.0, 70.0, 100.0], .White)
+        }
+        73 => a.put(b, [0.0, 0.0, 100.0, 0.0, 100.0, 100.0, 50.0, 122.0, 0.0, 100.0], .White)
+        76 => {
+            a.put(b, [0.0, 0.0, 40.0, 0.0, 40.0, 100.0, 20.0, 122.0, 0.0, 100.0], .White)
+            a.put(b, [0.0, 79.0, 76.0, 79.0, 100.0, 62.0, 100.0, 100.0, 0.0, 100.0], .White)
+        }
+        87 => {
+            a.put(b, [0.0, 0.0, 26.0, 0.0, 34.0, 52.0, 46.0, 26.0, 54.0, 26.0, 50.0, 70.0, 30.0, 122.0, 12.0, 84.0], .White)
+            a.put(b, [100.0, 0.0, 74.0, 0.0, 66.0, 52.0, 54.0, 26.0, 46.0, 26.0, 50.0, 70.0, 70.0, 122.0, 88.0, 84.0], .White)
+        }
+        90 => {
+            a.put(b, [0.0, 0.0, 100.0, 0.0, 100.0, 21.0, 24.0, 21.0, 0.0, 38.0], .White)
+            a.put(b, [62.0, 18.0, 100.0, 18.0, 38.0, 82.0, 0.0, 82.0], .White)
+            a.put(b, [0.0, 79.0, 78.0, 79.0, 100.0, 62.0, 100.0, 100.0, 88.0, 124.0, 74.0, 100.0, 0.0, 100.0], .White)
+        }
+        _ => {
+            a.put(b, [0.0, 0.0, 36.0, 0.0, 36.0, 100.0, 18.0, 120.0, 0.0, 100.0], .White)
+            a.put(b, [0.0, 0.0, 72.0, 0.0, 100.0, 24.0, 100.0, 36.0, 0.0, 21.0], .White)
+            a.put(b, [64.0, 0.0, 72.0, 0.0, 100.0, 24.0, 100.0, 76.0, 72.0, 100.0, 64.0, 100.0], .White)
+            a.put(b, [0.0, 79.0, 80.0, 79.0, 72.0, 100.0, 0.0, 100.0], .White)
+        }
+    }
+}
+/// A row of them: how wide each is comes with it. `cold` is ice; otherwise it is the wizard's own pink.
+fn carve(mut a: Art, s: str, wides: [f32], x: f32, y: f32, h: f32, gap: f32, cold: bool) {
+    let m = Art.new(a.w, a.h)
+    let teeth = Art.new(a.w, a.h)
+    let at = x
+    for i in 0..s.len() {
+        if s.byte(i) == 86 && cold { cut(mut teeth, 86, at, y, wides[i], h) }
+        cut(mut m, s.byte(i), at, y, wides[i], h)
+        at += wides[i] + gap
+    }
+    let deep: i64 = if cold { 4 } else { 3 }
+    // a black edge, then the depth of the letter, then its face
+    for py in 0..a.h { for px in 0..a.w {
+        if m.get(px, py) == 0 { continue }
+        for v in -2..deep + 2 { for u in -2..deep + 2 { if std.num.max(u, v) - std.num.min(u, v) < 4 { a.set(px + u, py + v, 0) } } }
+    } }
+    for py in 0..a.h { for px in 0..a.w {
+        if m.get(px, py) == 0 { continue }
+        for k in 1..deep + 1 { a.dot(px + k, py + k, if cold { Tone.Pink } else { Tone.Cyan }) }
+    } }
+    for py in 0..a.h { for px in 0..a.w {
+        if m.get(px, py) == 0 { continue }
+        let v = (py.to_f32() - y) / h
+        let edge = m.get(px - 1, py) == 0 || m.get(px, py - 1) == 0
+        let t = if teeth.get(px, py) != 0 { if m.get(px + 1, py) == 0 || m.get(px + 2, py) == 0 { Tone.Frost } else { Tone.White } } else if cold {
+            if edge || v < 0.42 { Tone.White } else if v < 0.62 { Tone.Haze } else if v < 0.90 { Tone.Frost } else { Tone.Cyan }
+        } else if edge && v < 0.5 { Tone.White } else if v < 0.16 { Tone.Blush } else { Tone.Pink }
+        a.dot(px, py, t)
+    } }
+}
+
+// ---- the studio ------------------------------------------------------------------------------------
+
+/// How far a dot is from the middle of a round-shouldered box: 1 is its edge.
+fn round(x: f32, y: f32, p: f32, q: f32) -> f32 { std.f32.pow(std.f32.abs(x) / p, 2.5) + std.f32.pow(std.f32.abs(y) / q, 2.5) }
+
+/// The letter O, which is also a mouth: `w` by `h`, its strokes `sx` and `sy` thick. `bite` shuts it, and `full` is how
+/// it swells after a meal. The outline stays a plain O, since a drip on its chin would make it a Q: the blood is on a fang.
+fn fang_o(mut a: Art, cx: f32, cy: f32, w: f32, h: f32, sx: f32, sy: f32, bite: f32, full: f32) {
+    let ow = w * 0.5 + full
+    let oh = h * 0.5 + full
+    let iw = w * 0.5 - sx
+    let ih = std.f32.max((h * 0.5 - sy) * (1.0 - bite), 0.7)
+    let long = std.f32.min((h * 0.5 - sy) * 1.15, ih * 1.8)
+    for y in (cy - oh).to_i64() - 3..(cy + oh).to_i64() + 4 { for x in (cx - ow).to_i64() - 3..(cx + ow).to_i64() + 4 {
+        let fx = x.to_f32() + 0.5
+        let fy = y.to_f32() + 0.5
+        if round(fx - cx, fy - cy, iw, ih) <= 1.0 {
+            let down = (fy - (cy - ih)) / long
+            let off = std.f32.abs(std.f32.abs(fx - cx) - iw * 0.54)
+            a.set(x, y, if down < 1.0 && off <= iw * 0.38 * (1.0 - down) + 0.2 { 3 } else { 0 })
+        } else if round(fx - cx, fy - cy, ow, oh) <= 1.0 { a.set(x, y, 4) }
+        else if round(fx - cx, fy - cy, ow + 2.0, oh + 2.0) <= 1.0 { a.set(x, y, 0) }
+    } }
+    if bite < 0.2 && iw > 7.0 {   // any smaller and it is only a speck
+        let r = std.f32.max(iw * 0.19, 1.0)
+        let dx = cx - iw * 0.54
+        let dy = cy - ih + long + r * 0.9
+        a.disc(dx, dy, r, r, .Red)
+        a.poly([dx - r * 0.8, dy - r * 0.4, dx + r * 0.8, dy - r * 0.4, dx, dy - r * 2.0], .Red)
+    }
+}
+
+/// A falling drop, `r` round.
+fn bead(mut a: Art, x: f32, y: f32, r: f32) {
+    if r < 0.6 { return }
+    a.disc(x, y, r, r, .Red)
+    a.poly([x - r * 0.86, y - r * 0.4, x + r * 0.86, y - r * 0.4, x, y - r * 2.6], .Red)
+    if r > 2.0 { a.dot((x - r * 0.45).to_i64(), (y - r * 0.2).to_i64(), .White) }
+}
+
+// ---- the mountain, and who lives in it ----------------------------------------------------------------
+
+const M: f32 = 118.0
+
+fn eye(mut a: Art, x: f32, y: f32, k: f32, shut: f32, look: f32) {
+    a.disc(x, y, 6.6 * k, 3.5 * k, .Black)
+    if shut > 0.5 { a.line(x - 5.4 * k, y + 0.6 * k, x + 5.4 * k, y + 0.6 * k, .Cyan); return }
+    a.disc(x, y, 5.6 * k, 2.6 * k, .White)
+    a.disc(x + look * k, y, 2.6 * k, 2.5 * k, .Black)
+    a.disc(x + (look + 0.3) * k, y - 0.3 * k, 1.3 * k, 1.2 * k, .Pink)
+}
+
+/// The Evil Wizard, as the game draws him, `k` times as big with the middle of his robe at `(x, y)`.
+fn wizard(mut a: Art, x: f32, y: f32, k: f32, glow: f32, shut: f32, look: f32) {
+    let b = Spot { x, y, kx: k, ky: k, ox: 91.0, oy: 53.0 }
+    a.stroke(b.px(46.8), b.py(47.3), b.px(72.0), b.py(32.0), 1.4, 2.0, .Cyan)
+    a.put(b, [87.0, 41.4, 80.0, 41.8, 71.0, 37.6, 65.0, 40.2, 65.6, 44.2, 72.0, 43.4, 80.0, 47.0, 87.0, 47.5], .Cyan)
+    a.put(b, [95.0, 41.0, 101.0, 41.6, 108.0, 43.0, 114.4, 40.8, 117.4, 44.6, 110.0, 48.4, 101.0, 48.0, 95.0, 47.5], .Cyan)
+    a.disc(b.px(63.4), b.py(38.2), 3.2 * k, 2.6 * k, .White)
+    a.disc(b.px(117.2), b.py(41.8), 3.0 * k, 2.8 * k, .White)
+    a.put(b, [83.5, 40.0, 98.5, 40.0, 101.6, 43.4, 103.6, 47.4, 105.0, 52.0, 105.2, 57.0, 103.6, 61.8, 99.6, 65.8, 95.0, 68.2, 90.8, 69.4, 86.6, 68.2, 82.0, 65.8, 78.2, 61.8, 76.8, 57.0, 77.2, 52.0, 79.4, 46.4], .Cyan)
+    for p in [83.0f32, 98.8f32] { eye(mut a, b.px(p), b.py(48.8), k, shut, look); eye(mut a, b.px(p), b.py(60.6), k, shut, look) }
+    a.put(b, [84.6, 35.8, 85.4, 32.0, 84.2, 29.4, 80.4, 27.0, 76.2, 26.6, 80.0, 24.0, 86.0, 24.2, 92.4, 27.4, 95.8, 31.6, 97.0, 35.8], .Cyan)
+    a.disc(b.px(90.8), b.py(38.8), 6.6 * k, 3.2 * k, .White)
+    a.line(b.px(84.0), b.py(35.8), b.px(97.6), b.py(35.8), .Black)
+    a.dot(b.px(88.4).to_i64(), b.py(38.0).to_i64(), .Pink)
+    a.dot(b.px(93.0).to_i64(), b.py(38.0).to_i64(), .Pink)
+    a.put(b, [84.6, 40.0, 97.2, 40.0, 96.8, 46.0, 94.8, 53.0, 92.8, 60.0, 91.2, 68.0, 89.4, 60.0, 87.0, 53.0, 85.0, 46.0], .Black)
+    a.put(b, [86.0, 39.6, 95.8, 39.6, 95.6, 45.6, 93.6, 52.6, 91.8, 59.4, 91.0, 66.0, 90.2, 59.4, 88.0, 52.6, 86.2, 45.6], .White)
+    // the scepter
+    let ox = b.px(74.0)
+    let oy = b.py(29.0)
+    for i in 0..9u64 {
+        let w = i.to_f32() / 9.0 * std.f32.TAU + 0.35
+        let c = std.f32.cos(w)
+        let n = std.f32.sin(w)
+        let l = (12.0 + glow * 5.0) * (if i % 2 == 0 { 1.0f32 } else { 0.72f32 }) * k
+        a.poly([ox + c * l, oy + n * l * 0.9, ox - n * 2.4 * k, oy + c * 2.4 * k, ox + n * 2.4 * k, oy - c * 2.4 * k], if glow > 0.6 { Tone.White } else { Tone.Cyan })
+    }
+    a.disc(ox, oy, 5.4 * k, 5.0 * k, .Black)
+    a.disc(ox, oy, 4.4 * k, 4.0 * k, if glow > 0.6 { Tone.Blush } else { Tone.Pink })
+}
+
+fn bat(mut a: Art, x: f32, y: f32, k: f32, up: bool) {
+    let b = Spot { x, y, kx: k, ky: k }
+    let c = Spot { x, y, kx: 0.0 - k, ky: k }
+    for s in [b, c] {
+        if up { a.put(s, [0.0, -1.0, 4.0, -1.0, 9.0, -6.0, 16.0, -7.0, 13.0, -2.0, 10.0, -1.5, 8.5, 2.0, 5.0, 1.0, 2.0, 5.0, 0.0, 6.0], .Black) }
+        else { a.put(s, [0.0, -1.0, 4.0, -2.0, 9.0, -3.0, 13.0, 0.0, 15.0, 7.0, 11.0, 3.5, 9.0, 5.0, 6.5, 2.5, 4.0, 4.5, 2.0, 3.5, 0.0, 6.0], .Black) }
+        a.put(s, [0.0, 0.0, 0.0, -2.5, 1.0, -2.8, 2.4, -5.4, 3.2, 0.0], .Black)
+    }
+}
+
+/// A cone of rock with snow on it, in the manner of the game's own.
+fn peak(mut a: Art, x: f32, y: f32, half: f32, foot: f32, body: Tone) {
+    let h = foot - y
+    a.poly([x, y, x + half, foot, x - half, foot], .Black)
+    a.poly([x, y, x + half, foot, x - half, foot], body)
+    a.poly([x, y, x + half * 0.36, y + h * 0.36, x + half * 0.16, y + h * 0.28, x + half * 0.06, y + h * 0.42, x - half * 0.10, y + h * 0.29, x - half * 0.24, y + h * 0.40, x - half * 0.36, y + h * 0.36], .White)
+    a.path([x - half, foot, x, y, x + half, foot], .Cyan, false)
+}
+
+/// A house of the valley: somebody is in, and the stove is not.
+fn house(mut a: Art, x: f32, y: f32, k: f32) {
+    a.poly([x - 6.0 * k, y, x - 6.0 * k, y - 7.0 * k, x + 6.0 * k, y - 7.0 * k, x + 6.0 * k, y], .Black)
+    a.poly([x - 8.0 * k, y - 6.0 * k, x, y - 14.0 * k, x + 8.0 * k, y - 6.0 * k], .Black)
+    a.poly([x - 7.0 * k, y - 7.4 * k, x, y - 14.4 * k, x + 7.0 * k, y - 7.4 * k, x + 4.6 * k, y - 7.4 * k, x, y - 11.4 * k, x - 4.6 * k, y - 7.4 * k], .White)
+    for d in [-3.0f32, 1.0f32] { a.poly([x + d * k, y - 5.4 * k, x + (d + 2.2) * k, y - 5.4 * k, x + (d + 2.2) * k, y - 2.2 * k, x + d * k, y - 2.2 * k], .Pink) }
+}
+
+/// The apprentice, sixteen dots tall, with the pod held out in front.
+fn apprentice(mut a: Art, x: i64, y: i64, lit: bool) {
+    let rows = ["...kkkkk....", "..kkkkwwk...", "..kkkwkwk...", "..kkwwwwk...", "...kwwwk....", "...pppp..kkk", "..pppppppkok", "..pppppppkok", "..pppp...kok", "..pppp...kkk", "..kkkk......", "..pppp......", "..pp.pp.....", ".pp...pp....", ".pp...pp....", ".ppp..ppp..."]
+    for v in 0..rows.len() { for u in 0..rows[v].len() {
+        let c = rows[v].byte(u)
+        if c == 46 { continue }
+        a.dot(x + u.to_i64(), y + v.to_i64(), if c == 107 { Tone.Black } else if c == 112 || c == 111 && lit { Tone.Pink } else { Tone.White })
+    } }
+}
+
+/// The way in: a hole broken in the rock.
+fn den() -> [f32; 44] {
+    [60.0, 178.0, 58.0, 160.0, 63.0, 150.0, 60.0, 138.0, 67.0, 127.0, 66.0, 116.0, 76.0, 106.0, 78.0, 95.0, 89.0, 89.0, 95.0, 80.0, 108.0, 79.0
+        118.0, 73.0, 130.0, 78.0, 142.0, 80.0, 148.0, 90.0, 159.0, 96.0, 162.0, 109.0, 171.0, 118.0, 170.0, 131.0, 177.0, 143.0, 174.0, 156.0, 179.0, 178.0]
+}
+
+/// Snow, on three depths. In one turn of the loop every flake comes down to exactly where the one below it began, so
+/// it never jumps; where it drifts depends only on how far down it is. It does not snow in the cavern.
+fn snow(mut a: Art, t: f32) {
+    let roof = Art.new(a.w, a.h)
+    let hole = den()
+    roof.poly(hole[..], .White)
+    for depth in 0..3u64 {
+        let step = [44.0f32, 88.0, 176.0][depth]
+        for i in 0..[44u64, 24, 13][depth] {
+            let k = i * 7 + depth * 1000
+            let y = (rough(k + 1) + t) * step - step
+            let sway = 2.0 + rough(k + 3) * 5.0
+            while y < 184.0 {
+                let x = rough(k + 2) * 480.0 + sway * std.f32.sin(y * 0.055 + rough(k + 4) * std.f32.TAU) - y * (0.16 + depth.to_f32() * 0.10)
+                if x < 0.0 { x += 480.0 }
+                let px = x.to_i64()
+                let py = std.f32.floor(y).to_i64()
+                y += step
+                if py < 0 || roof.get(px, py) != 0 || px < 166 && py < 13 { continue }
+                a.dot(px, py, .White)
+                if depth == 0 { continue }
+                a.dot(px + 1, py, .White)
+                a.dot(px, py + 1, .White)
+                if depth == 1 { a.dot(px + 1, py + 1, .White) } else { a.dot(px - 1, py, .White); a.dot(px, py - 1, .White) }
+            }
+        }
+    }
+}
+
+/// `look` is where the eyes on the wizard's robe go, all four of them; there is something over there that he would like.
+fn mountain(mut a: Art, t: f32, look: f32, blink: f32) {
+    a.disc(M, 90.0, 96.0, 78.0, .Pink)
+    let pits: [f32; 24] = [46.0, 70.0, 8.0, 5.5, 58.0, 62.0, 4.0, 3.0, 192.0, 77.0, 7.0, 4.6, 181.0, 49.0, 3.6, 2.6, 80.0, 30.0, 5.0, 3.4, 158.0, 30.0, 6.5, 4.4]
+    for i in 0..6u64 { a.disc(pits[i * 4], pits[i * 4 + 1], pits[i * 4 + 2], pits[i * 4 + 3], .Rose) }
+    bat(mut a, 66.0 + std.f32.sin(t * std.f32.TAU) * 5.0, 44.0 + std.f32.cos(t * std.f32.TAU * 2.0) * 2.0, 1.0, (t * 16.0).to_u64() % 2 == 0)
+    bat(mut a, 172.0 - std.f32.sin(t * std.f32.TAU) * 4.0, 60.0 + std.f32.sin(t * std.f32.TAU * 2.0) * 2.0, 0.7, (t * 16.0 + 1.0).to_u64() % 2 == 0)
+    // its neighbours, then itself: lit from the left
+    peak(mut a, 26.0, 98.0, 34.0, 184.0, .Dusk)
+    peak(mut a, 214.0, 92.0, 38.0, 184.0, .Dusk)
+    a.poly([0.0, 184.0, 22.0, 150.0, 34.0, 142.0, 50.0, 112.0, 62.0, 102.0, 78.0, 70.0, 88.0, 61.0, 100.0, 37.0, 107.0, 31.0, M, 14.0, 129.0, 30.0, 135.0, 33.0, 147.0, 56.0, 158.0, 66.0, 172.0, 94.0, 184.0, 104.0, 200.0, 134.0, 214.0, 146.0, 238.0, 184.0], .Black)
+    a.poly([4.0, 184.0, 24.0, 152.0, 36.0, 144.0, 52.0, 114.0, 64.0, 104.0, 80.0, 72.0, 90.0, 63.0, 102.0, 39.0, 109.0, 33.0, M, 18.0, M, 184.0], .Cyan)
+    a.poly([M, 18.0, 128.0, 32.0, 134.0, 35.0, 146.0, 58.0, 156.0, 68.0, 170.0, 96.0, 182.0, 106.0, 198.0, 136.0, 212.0, 148.0, 234.0, 184.0, M, 184.0], .Teal)
+    // snow lies as far down as the wind lets it
+    a.poly([M, 18.0, 109.0, 33.0, 102.0, 39.0, 91.0, 61.0, 98.0, 54.0, 101.0, 62.0, 107.0, 50.0, 112.0, 61.0, M, 48.0], .White)
+    a.poly([M, 18.0, 128.0, 32.0, 134.0, 35.0, 145.0, 57.0, 138.0, 51.0, 134.0, 60.0, 128.0, 49.0, 123.0, 58.0, M, 48.0], .Frost)
+    let ridges: [f32; 40] = [80.0, 72.0, 90.0, 63.0, 84.0, 78.0, 74.0, 92.0, 64.0, 104.0, 72.0, 98.0, 62.0, 116.0, 52.0, 130.0, 36.0, 144.0, 50.0, 137.0, 40.0, 158.0, 28.0, 172.0
+        52.0, 114.0, 60.0, 107.0, 56.0, 120.0, 48.0, 132.0, 24.0, 152.0, 34.0, 146.0, 26.0, 164.0, 14.0, 178.0]
+    for i in 0..5u64 { a.poly(ridges[i * 8..i * 8 + 8], .White) }
+    for i in 0..5u64 {
+        let k = i.to_f32()
+        a.path([160.0 + k * 13.0, 76.0 + k * 20.0, 166.0 + k * 13.0, 92.0 + k * 19.0, 172.0 + k * 13.0, 100.0 + k * 19.0], .Cyan, false)
+        a.path([161.0 + k * 13.0, 76.0 + k * 20.0, 167.0 + k * 13.0, 92.0 + k * 19.0, 173.0 + k * 13.0, 100.0 + k * 19.0], .Black, false)
+    }
+    // the cavern: a hole broken in the rock, rimmed with ice
+    let den = den()
+    let rim: Vec<f32> = []
+    for i in 0..22u64 { rim.push(M + (den[i * 2] - M) * 1.055 - 0.6); rim.push(126.0 + (den[i * 2 + 1] - 126.0) * 1.055 - 1.0) }
+    a.poly(rim, .White)
+    a.path(rim, .Black, true)
+    a.poly(den[..], .Black)
+    // what stands and hangs further in
+    let far: [f32; 15] = [70.0, 142.0, 6.0, 80.0, 150.0, 5.0, 152.0, 146.0, 6.0, 161.0, 130.0, 7.0, 170.0, 146.0, 5.0]
+    for i in 0..5u64 { a.poly([far[i * 3] - far[i * 3 + 2], 178.0, far[i * 3], far[i * 3 + 1], far[i * 3] + far[i * 3 + 2], 178.0], if i % 2 == 1 { Tone.Teal } else { Tone.Dusk }) }
+    let hang: [f32; 24] = [70.0, 112.0, 8.0, 83.0, 92.0, 6.0, 112.0, 76.0, 5.0, 122.0, 75.0, 8.0, 133.0, 78.0, 14.0, 142.0, 81.0, 8.0, 153.0, 93.0, 17.0, 165.0, 112.0, 11.0]
+    for i in 0..8u64 {
+        let x = hang[i * 3]
+        let y = hang[i * 3 + 1]
+        a.poly([x - 4.0, y - 2.0, x + 4.0, y - 2.0, x + 0.5, y + hang[i * 3 + 2]], if i < 4 { Tone.White } else { Tone.Frost })
+    }
+    // his pillar, and him
+    a.poly([97.0, 156.0, 105.0, 151.0, 117.0, 155.0, 130.0, 151.0, 143.0, 155.0, 149.0, 166.0, 156.0, 184.0, 82.0, 184.0, 90.0, 168.0], .White)
+    a.poly([117.0, 155.0, 130.0, 151.0, 143.0, 155.0, 149.0, 166.0, 156.0, 184.0, 124.0, 184.0, 128.0, 168.0], .Frost)
+    a.path([117.0, 155.0, 110.0, 166.0, 114.0, 182.0], .Cyan, false)
+    a.path([105.0, 152.0, 99.0, 164.0, 101.0, 182.0], .Cyan, false)
+    a.path([130.0, 152.0, 136.0, 164.0, 134.0, 182.0], .Cyan, false)
+    wizard(mut a, 123.0, 126.0 + std.f32.round(std.f32.sin(t * std.f32.TAU) * 1.6), 1.18, 0.5 + 0.5 * std.f32.cos((t - 0.45) * std.f32.TAU * 4.0), blink, look)
+    // the valley under snow
+    a.poly([0.0, 184.0, 0.0, 163.0, 16.0, 159.0, 40.0, 159.0, 62.0, 161.0, 78.0, 165.0, 94.0, 173.0, 120.0, 174.0, 150.0, 171.0, 172.0, 164.0, 196.0, 160.0, 218.0, 163.0, 240.0, 173.0, 262.0, 184.0], .White)
+    a.poly([120.0, 174.0, 150.0, 171.0, 172.0, 164.0, 196.0, 160.0, 218.0, 163.0, 240.0, 173.0, 262.0, 184.0, 150.0, 184.0, 176.0, 174.0, 160.0, 173.0], .Frost)
+    a.poly([0.0, 184.0, 0.0, 178.0, 22.0, 175.0, 44.0, 179.0, 56.0, 184.0], .Frost)
+    house(mut a, 20.0, 168.0, 1.0)
+    house(mut a, 40.0, 174.0, 1.2)
+    house(mut a, 187.0, 169.0, 1.0)
+    house(mut a, 206.0, 174.0, 1.3)
+    house(mut a, 224.0, 174.0, 0.9)
+    apprentice(mut a, 63, 164, std.f32.sin(t * std.f32.TAU * 2.0) > -0.6)
+}
+
+// ---- the three pictures ----------------------------------------------------------------------------
+
+fn ease(t: f32, a: f32, b: f32) -> f32 { let k = std.f32.clamp((t - a) / (b - a), 0.0, 1.0); k * k * (3.0 - 2.0 * k) }
+
+/// The studio's name, with the middle of the O at `(x, y)`. The O is `w` wide, as tall as its neighbours, and as heavy.
+fn studio(mut a: Art, x: f32, y: f32, w: f32, kx: i64, ky: i64, t: f32) {
+    let h = (7 * ky).to_f32()
+    let r = w * 0.5
+    a.note((x - r).to_i64() - 3 * kx - wide("TYPE") * kx, (y - h * 0.5).to_i64(), "TYPE", .White, kx, ky)
+    fang_o(mut a, x, y, w, h, kx.to_f32() * 2.0, ky.to_f32() * 1.15, bite(t), full(t))
+}
+
+/// The cursor, as the game has it: a solid block, as tall as the letters before it. It goes after the last of the words
+/// and never right after the O: flat it would be a minus there, and standing up an I.
+fn cursor(mut a: Art, x: i64, y: i64, w: i64, h: i64, t: f32) {
+    for v in -3..h + 3 { for u in -3..w + 3 { a.dot(x + u, y + v, .Black) } }
+    if std.f32.fract(t * 4.0 + 0.3) < 0.6 { for v in 0..h { for u in 0..w { a.dot(x + u, y + v, .Pink) } } }
+}
+
+/// When the drop lands, what the O does about it.
+fn bite(t: f32) -> f32 { ease(t, 0.52, 0.55) - ease(t, 0.60, 0.66) }
+fn full(t: f32) -> f32 { ease(t, 0.53, 0.60) - ease(t, 0.70, 0.95) }
+
+/// One moment of the banner: `t` goes from 0 to 1 and round again.
+fn whole(t: f32) -> Art {
+    let a = Art.new(480, 200)
+    // a few stars that twinkle; the rest of the sky is snow
+    for i in 0..40u64 {
+        let x = rough(i * 3 + 1) * 480.0
+        let y = 12.0 + rough(i * 3 + 2) * 70.0
+        let c = rough(i * 3 + 5)
+        let u = (x - M) / 102.0
+        let v = (y - 90.0) / 84.0
+        if u * u + v * v < 1.0 { continue }   // behind the moon, or too near to it
+        if c > 0.8 && std.f32.sin((t * 2.0 + c * 9.0) * std.f32.TAU) > 0.3 { a.line(x - 1.0, y, x + 1.0, y, .Cyan); a.line(x, y - 1.0, x, y + 1.0, .Cyan) }
+        a.dot(x.to_i64(), y.to_i64(), .Cyan)
+    }
+    // his eyes follow the drop
+    let want = ease(t, 0.12, 0.20) - ease(t, 0.66, 0.72)
+    mountain(mut a, t, want * 1.9, if t > 0.60 && t < 0.65 { 1.0 } else { 0.0 })
+
+    snow(mut a, t)
+
+    // the name: the tooth in CAVERN hangs over the gap in EVIL WIZARD, and that is over the O
+    a.note(243, 13, "THE", .White, 1, 1)
+    carve(mut a, "EVIL", [17.0, 20.0, 8.0, 15.0], 254.0, 98.0, 31.0, 4.0, false)
+    carve(mut a, "WIZARD", [26.0, 8.0, 17.0, 19.0, 18.0, 18.0], 344.0, 98.0, 31.0, 3.0, false)
+    carve(mut a, "CAVERN", [33.0, 35.0, 37.0, 33.0, 34.0, 34.0], 242.0, 23.0, 43.0, 4.0, true)
+    a.note(255, 86, "OF THE", .White, 1, 1)
+
+    studio(mut a, 336.5, 164.5, 19.0, 2, 3, t)
+    // no flake gets caught between the lines, or passes for a full stop
+    for y in 162i64..167i64 { for x in 353i64..474i64 { a.set(x, y, 0) } }
+    for y in 153i64..176i64 { for x in 455i64..472i64 { a.set(x, y, 0) } }
+    a.note(355, 155, "A TEXT ADVENTURE", .Cyan, 1, 1)
+    a.note(355, 167, "WRITTEN IN", .White, 1, 1)
+    a.note(356 + wide("WRITTEN IN "), 167, "BLOOD", .Red, 1, 1)
+    cursor(mut a, 358 + wide("WRITTEN IN BLOOD"), 167, 6, 7, t)
+
+    // it gathers on the point of the tooth, lets go, and is caught
+    let r = 3.4 * ease(t, 0.0, 0.30)
+    let fall = std.f32.clamp((t - 0.36) / 0.16, 0.0, 1.0)
+    if t < 0.52 { bead(mut a, 336.5, 85.0 + r * 1.4 + fall * fall * 61.0, r) }
+
+    // the frame and the strip the game is played in
+    for y in 0..a.h { for x in 0..a.w { if x < 5 || x > 474 || y < 5 || y > 181 { a.set(x, y, 0) } } }
+    a.path([5.0, 5.0, 474.0, 5.0, 474.0, 181.0, 5.0, 181.0], .Cyan, true)
+    for y in 0i64..9i64 { for x in 12i64..18 + wide("TYPE O GAMES PRESENTS") { a.set(x, y, 0) } }
+    let o = a.text(15, 2, "TYPE ", .White, 1, 1)
+    let on = a.text(o, 2, "O", .Red, 1, 1)
+    let _ = a.text(on, 2, " GAMES PRESENTS", .White, 1, 1)
+    for y in 186i64..197i64 { for x in 5i64..475i64 { a.dot(x, y, .Pink) } }
+    // what the game itself has there when it starts
+    let _ = a.text(12, 188, "SCORE:0  GOLD:610  FOOD:150", .Black, 1, 1)
+    let _ = a.text(468 - wide("TAB: STEP INSIDE"), 188, "TAB: STEP INSIDE", .Black, 1, 1)
+    a
+}
+
+fn logo(t: f32) -> Art {
+    let a = Art.new(200, 80)
+    // all three lines start at 20, which puts the longest of them, the last, in the middle
+    studio(mut a, 124.5, 21.0, 29.0, 3, 4, t)
+    // the rest of the name, as wide as what is over it
+    let word = ["G", "A", "M", "E", "S"]
+    for i in 0..5u64 { let _ = a.text([20i64, 45, 69, 97, 121][i], 42, word[i], .White, 3, 2) }
+    cursor(mut a, 143, 42, 11, 14, t)
+    let _ = a.text(20, 65, "COMPATIBLE WITH EVERYONE", .Cyan, 1, 1)
+    a
+}
+
+fn mark(t: f32) -> Art {
+    let a = Art.new(64, 64)
+    fang_o(mut a, 32.0, 32.0, 50.0, 54.0, 10.5, 9.5, bite(t), full(t))
+    a
+}
+
+fn send(a: Art) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let inks: [u8; 15] = [0, 0, 0, 0x55, 0xff, 0xff, 0xff, 0x55, 0xff, 0xff, 0xff, 0xff, 0xe8, 0x10, 0x2c]
+    let out: Vec<u8> = Vec.with_capacity<u8>(a.dots.len() * 3)
+    for d in a.dots { let k = d.to_u64() * 3; out.push(inks[k]); out.push(inks[k + 1]); out.push(inks[k + 2]) }
+    std.sys.Stdio.write_out(out)?
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let n = std.num.parse_u64(args[1])?
+        for i in 0..n {
+            let t = if n == 1 { 0.4625 } else { i.to_f32() / n.to_f32() }   // by itself: the drop in the air
+            send(if args[0] == "logo" { logo(t) } else if args[0] == "mark" { mark(t) } else { whole(t) })?
+        }
+    }
+}

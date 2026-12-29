@@ -1,0 +1,171 @@
+/// From one room into the next without stopping. In the middle of the passage between them neither can be seen, and there the
+/// one takes the place of the other: he goes on walking, and only what he is counted from is different.
+namespace app
+
+/// Whether there is a passage between two rooms.
+fn meets(a: u64, b: u64) -> bool {
+    for w in world.WAYS { if w.a == a && w.b == b || w.a == b && w.b == a { return true } }
+    false
+}
+fn between(a: u64, b: u64) -> world.Way {
+    let best = world.WAYS[0]
+    for w in world.WAYS { if w.a == a && w.b == b || w.a == b && w.b == a { best = w } }
+    best
+}
+
+/// The room a command would take him to, if it is one he can walk to.
+fn App.leads(a: App, line: str) -> Option<u64> {
+    if !a.loose() || a.u < 1.0 || a.title || a.game.dead || a.game.over || a.game.won { return .None }
+    let g = a.game.clone()
+    g.out.clear()
+    g.play(line)
+    // up in the lift is no walk
+    if g.dead { return .None }
+    let to: Option<u64> = .None
+    for e in g.out { if e.kind == story.Kind.Card { return .None }; if e.kind == story.Kind.Room && e.n < 6 && e.n != a.at_room { to = .Some(e.n) } }
+    let .Some(n) = to else { return .None }
+    if meets(a.at_room, n) || a.at_room == world.CAVERN && n == world.GATE { .Some(n) } else { .None }
+}
+
+/// Where the one room gives way to the other, and a little further, on the middle line of the passage.
+fn App.line_at(a: App, w: world.Way, more: f32) -> world.P3 {
+    let x = if w.a == a.at_room { w.on + more } else { w.back - more }
+    let p = w.at.sub(world.LIES[a.at_room]).add(world.p3(w.side * x, 0.0, 0.0))
+    world.p3(p.x, a.pos.y, p.z)
+}
+
+/// How far he has bent his neck, from 0 to 1. There are four sets of timbers in a passage, and dwarfs set them.
+fn App.stoop(a: App) -> f32 {
+    let q = world.abroad(a.at_room, a.pos)
+    let most: f32 = 0.0
+    for w in world.WAYS {
+        if w.b == world.CAVERN || w.a != a.at_room && w.b != a.at_room { continue }
+        let p = w.from(q)
+        if w.off(p, 5.5, 5.5) > 1.2 { continue }
+        // two across the middle of it, and one a little way down either end
+        let x = p.x * w.side
+        let near = if std.f32.abs(p.z) < 1.0 { std.f32.min(std.f32.abs(x - 1.36), std.f32.abs(x - w.long + 1.36)) } else { std.f32.abs(std.f32.abs(p.z) - 3.1) }
+        most = std.f32.max(most, world.smooth(0.95, 0.22, near))
+    }
+    most
+}
+
+/// Sends him through the passage to the room at its other end.
+fn App.set_off(mut a: App, n: u64) {
+    a.march = n
+    a.gaze = .Some(a.pos)
+    a.matter = .None
+    a.nudge = 0.0
+    a.route_to(a.line_at(between(a.at_room, n), 0.30))
+    a.length += 9.0
+}
+fn App.route_to(mut a: App, goal: world.P3) {
+    a.way = a.grounds[a.at_room].way(a.pos, goal)
+    if a.way.len() == 0 { a.way.push(a.grounds[a.at_room].keep(goal)) }
+    a.length = 0.0
+    let p = a.pos
+    for q in a.way { a.length += level(p, q); p = q }
+}
+
+/// While he goes where he was sent, he looks where he is going.
+fn App.lead_on(mut a: App) {
+    if a.march > 90 { return }
+    if a.at_room == a.march && a.way.len() == 0 {
+        // there
+        a.march = 99
+        if a.gaze is .Some(_) { a.gaze = .Some(outlook(a.game.stand)) }
+        a.arrive()
+        a.next()
+        return
+    }
+    if a.at_room != a.march && a.way.len() == 0 { a.way.push(a.line_at(between(a.at_room, a.march), 0.30)) }
+    if !(a.gaze is .Some(_)) { return }
+    // a couple of metres along the way, and at the end of it whatever there is to see from there
+    let left: f32 = 2.2
+    let p = a.pos
+    for q in a.way {
+        let l = level(p, q)
+        if l >= left { p = world.P3.lerp(p, q, left / l); left = 0.0; break }
+        left -= l
+        p = q
+    }
+    if left > 0.0 && a.at_room == a.march { a.gaze = .Some(outlook(a.game.stand)); return }
+    // up the stairs his eyes go up, and down them down
+    let up = a.grounds[a.at_room].floor_at(p.x, p.z) + TALL - 0.12
+    a.gaze = .Some(world.p3(p.x, world.mix(a.pos.y - 0.10, up, 0.7), p.z))
+}
+
+/// Looks whether he has come to where the next room takes over, and lets it.
+fn App.pass(mut a: App) {
+    if a.game.dead || a.game.over || a.title { return }
+    let q = world.abroad(a.at_room, a.pos)
+    for w in world.WAYS {
+        let on = w.a == a.at_room
+        if !on && w.b != a.at_room { continue }
+        let x = w.along(w.from(q))
+        if x < 0.0 || x > w.long || on && x < w.on || !on && x > w.back { continue }
+        let n = if on { w.b } else { w.a }
+        if a.has_room(n) && n < a.grounds.len() && a.grounds[n].w > 1 { a.cross(n); return }
+        // it is not there yet: he waits for it at the line
+        let p = a.line_at(w, -0.01)
+        a.pos.x = p.x
+        a.vx = 0.0
+        return
+    }
+}
+
+/// Lets the story know, in the words he would have typed.
+fn App.cross(mut a: App, n: u64) {
+    let line = if n < a.at_room { "go back" } else { match n { world.TUNNEL => "enter tunnel", world.CAVERN => "climb stairs", _ => "go on" } }
+    a.game.asked = .None
+    // coming back through a passage he never came out of, there is nothing new to be told
+    let again = a.arriving.len() > 0
+    a.arriving.clear()
+    a.game.play(line)
+    let all = std.mem.take(mut a.game.out)
+    let over = false
+    let first: Vec<story.Event> = []
+    let rest: Vec<story.Event> = []
+    for e in all {
+        if e.kind == story.Kind.Room && e.n == n { over = true; continue }
+        if e.kind == story.Kind.Sound && e.text == "steps" { continue }
+        if over { rest.push(e.clone()) } else { first.push(e.clone()) }
+    }
+    if over { a.pass_into(n); if !again { a.arriving = move rest } }
+    if first.len() > 0 { a.take(move first) } else { a.show_pack() }
+}
+
+/// What the narrator says on arrival waits until he comes round the last corner.
+fn App.arrive(mut a: App) {
+    if a.arriving.len() == 0 { return }
+    a.take(std.mem.take(mut a.arriving))
+}
+
+fn App.pass_into(mut a: App, n: u64) {
+    let by = world.LIES[a.at_room].sub(world.LIES[n])
+    a.turn_to(n)
+    a.tell("need $n ${order(n, a.game.stand, false)}")
+    a.survey()
+    a.pos = a.pos.add(by)
+    a.left = a.pos
+    a.moved += 1
+    a.moved_by = by
+    a.spot = a.game.stand
+    a.matter = .None
+    a.act = ""
+    a.bolt = -1.0
+    a.crack = -1.0
+    a.duck = 0.0
+    a.shove = 0.0
+    a.mien = Mien {}
+    a.unfocus()
+    if n == world.CAVERN { a.tell("reel throw") }
+    if a.march == n {
+        let looking = a.gaze is .Some(_)
+        a.find_way(a.game.stand)
+        a.gaze = if looking { .Some(a.pos) } else { .None }
+    } else {
+        for i in 0..a.way.len() { a.way[i] = a.way[i].add(by) }
+        if a.gaze is .Some(p) { a.gaze = .Some(p.add(by)) }
+    }
+}

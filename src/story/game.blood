@@ -1,0 +1,1531 @@
+/// The blacksmith's apprentice and the errand: what is where, what happens, and what is said about it.
+/// Both views play this same game. Nothing here knows how it is drawn.
+namespace story
+
+/// Something for the views to show or sound.
+pub struct Event { pub kind: Kind, pub text: str = "", pub n: u64 = 0 }
+@derive(Copy, Eq)
+pub enum Kind { Say, Sound, Walk, Room, Film, Card, Shift, Die, Thaw, Act, Ask, Pause, Note }
+
+@derive(Copy, Eq)
+pub enum Phase { Asleep, Watch, Charge, Rapid, Bolt, Calm }
+
+@derive(Copy)
+pub struct Duel { pub phase: Phase = .Asleep, pub t: f32 = 0.0, pub beat: u64 = 0, pub rounds: u64 = 0 }
+
+pub struct Game {
+    pub room: u64 = 0
+    /// Index into world.STANDS.
+    pub stand: u64 = 1
+    pub score: u64 = 0
+    pub gold: u64 = 610
+    pub food: u64 = 150
+    pub walked: bool = false
+    pub pod: bool = false
+    pub warm: bool = true
+    pub plan: bool = false
+    pub thawed: bool = false
+    pub wedged: bool = false
+    /// He has tried it on the wizard, and knows what comes of that.
+    pub struck: bool = false
+    /// And that is what he died of last.
+    pub by_steel: bool = false
+    /// Seconds the wizard still gives him to read what was just said. Never once the scepter has begun to flash.
+    pub reading: f32 = 0.0
+    /// He has looked at the horseshoe. Nell will want to know.
+    pub luck: bool = false
+    pub open: bool = false
+    pub tried: bool = false
+    /// How often the lift has dropped him, and whether that is what he died of last.
+    pub falls: u64 = 0
+    pub by_fall: bool = false
+    /// One of his meals has gone down the chute, to those who have had none for nine days.
+    pub fed: bool = false
+    /// On the second try he has the letter with him that he did not read the first time.
+    pub pocket: bool = false
+    /// The fire in the pod is from the cracked pipe, not from the forge at home.
+    pub refilled: bool = false
+    /// He has only just walked in, and eaten on the way.
+    pub ate: bool = false
+    pub dead: bool = false
+    pub won: bool = false
+    pub over: bool = false
+    /// After the thaw: the knock at the door has been heard.
+    pub called: bool = false
+    pub turns: bool = false
+    /// He would rather hear only the mountain.
+    pub hushed: bool = false
+    /// He is walking about in there himself, and quick on his feet. The wizard is quicker too.
+    pub brisk: bool = false
+    pub duel: Duel = Duel {}
+    pub deaths: u64 = 0
+    pub asked: Verb = .None
+    pub last: Thing = .None
+    pub earned: u64 = 0
+    pub out: Vec<Event> = []
+}
+
+pub const TOTAL: u64 = 1000
+/// Points, by the bit that remembers they were given.
+const POINTS: [u64; 21] = [25, 25, 10, 40, 15, 25, 55, 15, 60, 50, 90, 25, 90, 40, 40, 40, 15, 50, 150, 100, 40]
+/// What each was for, as he is told when he gets it.
+const DEEDS: [str; 21] = [
+    "You answered Nell", "You packed the pod", "You read Nell's letter", "You found the dry channel", "You found Nell's chalk mark", "You heard the crew", "You read Nell's plan"
+    "You looked over the gate", "You freed the latch", "You found a handle", "You opened the gate", "You looked over the furnace", "You filled the pod", "You found the crew"
+    "You studied the pillar", "You heard Nell below", "You checked the pod", "You hid from a bolt", "You melted the wizard", "You led the water away", "You fed the crew"
+]
+/// The room in which it is to be had.
+const PLACES: [u64; 21] = [0, 0, 0, 1, 1, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5, 5, 5, 4]
+const WHERE: [str; 6] = ["at home", "outside the mine", "in the tunnel", "at the gate", "by the furnace", "in the cavern"]
+const P_KNOCK: u64 = 0
+const P_POD: u64 = 1
+const P_LETTER: u64 = 2
+const P_CHANNEL: u64 = 3
+const P_MARKS: u64 = 4
+const P_ANSWER: u64 = 5
+const P_PLAN: u64 = 6
+const P_GATE: u64 = 7
+const P_LATCH: u64 = 8
+const P_LEVER: u64 = 9
+const P_OPEN: u64 = 10
+const P_FURNACE: u64 = 11
+const P_REFILL: u64 = 12
+const P_HATCH: u64 = 13
+const P_PILLAR: u64 = 14
+const P_PIPES: u64 = 15
+const P_CHECK: u64 = 16
+const P_COVER: u64 = 17
+const P_THROW: u64 = 18
+const P_DRY: u64 = 19
+const P_FED: u64 = 20
+/// What one long walk takes, and the lift.
+const MEAL: u64 = 50
+/// Food, as people count it.
+pub fn meals(food: u64) -> str { if food / MEAL == 1 { "1 meal" } else { "${food / MEAL} meals" } }
+const FARE: u64 = 400
+
+pub const DOOR: u64 = 13
+pub const MID: u64 = 14
+pub const COVER: u64 = 15
+pub const FACE: u64 = 16
+
+// where he stands to do things, and where he comes in
+pub const BY_PIPE: u64 = 18
+pub const BY_TABLE: u64 = 19
+pub const BY_DOOR: u64 = 22
+pub const BY_GRATE: u64 = 24
+pub const BY_CAVE: u64 = 27
+pub const BY_CAGE: u64 = 29
+pub const BY_DESK: u64 = 31
+pub const TUNNEL_END: u64 = 34
+pub const TUNNEL_START: u64 = 35
+pub const BY_WHEEL: u64 = 37
+pub const WALKWAY: u64 = 39
+pub const GATE_START: u64 = 40
+pub const BY_FIRE: u64 = 41
+/// In front of the furnace, with all of it before him.
+pub const BY_FURNACE: u64 = 10
+pub const BY_CRACK: u64 = 11
+/// The chute is on the wall next to it.
+pub const BY_CHUTE: u64 = 11
+pub const BY_HATCH: u64 = 43
+pub const BY_STAIRS: u64 = 44
+pub const FURNACE_START: u64 = 45
+
+/// Seconds he watches somebody who is still on his way, somebody who has gone behind the ridge, and somebody right in front of him; and the length of one pulse.
+pub const WATCH: f32 = 10.0
+const LURK: f32 = 1.6
+const DARE: f32 = 1.4
+pub const PULSE: f32 = 1.5
+pub const RAPID: f32 = 1.5
+pub const FLIGHT: f32 = 0.45
+/// How long the sword takes to get to him, and how long he takes to do something about it, in thousandths of a second.
+pub const BLOW: u64 = 480
+pub const CHILL: u64 = 1500
+pub const CALM: f32 = 9.0
+/// How long the wizard looks before he charges, how long one pulse takes, and the rest of it.
+pub fn Game.watch(g: Game) -> f32 {
+    if g.brisk { return if g.duel.rounds == 0 { 3.0 } else { 3.6 } }
+    match g.stand { COVER => LURK, FACE => DARE, _ => if g.duel.rounds == 0 { WATCH + 3.0 } else { WATCH } }
+}
+pub fn Game.pulse(g: Game) -> f32 { if g.brisk { 1.0 } else { PULSE } }
+pub fn Game.rapid(g: Game) -> f32 { if g.brisk { 0.9 } else { RAPID } }
+pub fn Game.calm(g: Game) -> f32 { if g.brisk { 6.5 } else { CALM } }
+
+fn Game.say(mut g: Game, text: str) { g.out.push(Event { kind: .Say, text: std.text.trim(text).clone() }) }
+/// A question, which the next line may answer.
+fn Game.ask(mut g: Game, about: Verb, text: str) { g.asked = about; g.out.push(Event { kind: .Ask }); g.say(text) }
+fn Game.sound(mut g: Game, name: str) { g.out.push(Event { kind: .Sound, text: name.clone() }) }
+/// Words on a dark screen, between one place and the next.
+fn Game.card(mut g: Game, text: str) { g.out.push(Event { kind: .Card, text: text.clone() }) }
+/// A moment in which nothing happens, in thousandths of a second.
+fn Game.pause(mut g: Game, n: u64) { g.out.push(Event { kind: .Pause, n }) }
+fn Game.act(mut g: Game, name: str) { g.out.push(Event { kind: .Act, text: name.clone() }) }
+fn Game.walk(mut g: Game, to: u64) {
+    if g.stand == to { return }
+    g.stand = to
+    g.out.push(Event { kind: .Walk, n: to })
+}
+@overflow(wrap)
+fn Game.earn(mut g: Game, which: u64) {
+    let bit = 1 << which
+    if (g.earned & bit) != 0 { return }
+    g.earned = g.earned | bit
+    g.score += POINTS[which]
+    g.sound("point")
+    // the first time, he is told where to ask about it
+    g.note("+${POINTS[which]} points", if g.found() == 1 { "${DEEDS[which]}. SCORE tells you more" } else { DEEDS[which] })
+}
+/// Something gained or spent, and what for.
+fn Game.note(mut g: Game, what: str, why: str) { g.out.push(Event { kind: .Note, text: "$what|$why" }) }
+fn Game.eat(mut g: Game, why: str) { if g.food >= MEAL { g.food -= MEAL; g.note("-1 meal", why) } }
+/// How many points are still to be had in a room, by the number of things they are for.
+fn Game.left(g: Game, room: u64) -> u64 { let n: u64 = 0; for i in 0..POINTS.len() { if PLACES[i] == room && !g.has(i) { n += 1 } } ; n }
+fn Game.found(g: Game) -> u64 { let n: u64 = 0; for i in 0..POINTS.len() { if g.has(i) { n += 1 } } ; n }
+pub fn Game.has(g: Game, which: u64) -> bool { ((g.earned >> which) & 1) == 1 }
+
+fn Game.enter(mut g: Game, room: u64, stand: u64) { g.enter_after(room, stand, "") }
+/// The same, with a film to be seen on the way.
+fn Game.enter_after(mut g: Game, room: u64, stand: u64, film: str) {
+    g.room = room
+    g.stand = stand
+    g.duel = Duel {}
+    g.asked = .None
+    g.out.push(Event { kind: .Room, n: room })
+    if film != "" { g.out.push(Event { kind: .Film, text: film.clone() }) }
+    g.say(g.describe(true))
+}
+
+pub fn begin() -> Game {
+    let g = Game {}
+    g.out.push(Event { kind: .Room, n: 0 })
+    g.say(g.describe(true))
+    g
+}
+
+/// What the narrator says on arrival, or when asked to look around.
+pub fn Game.describe(g: Game, fresh: bool) -> str {
+    match g.room {
+        world.KITCHEN => {
+            if g.won && g.open { return "Home. The stove is glowing, and so is every stove in the valley. Out past the trees the mill wheel is turning, for the first time in years. The pipe on the wall is quiet." }
+            if g.won { return "Home. The stove is glowing, and so is every stove in the valley. The pipe on the wall is quiet." }
+            if fresh { return "Your kitchen. The copper pipe on the wall runs all the way up into the mine, and it is knocking. Three knocks: Nell's signal. Her last letter is on the table, next to the thermal pod." }
+            "Your kitchen. A cold stove, a cold kettle, supper for two. ${if g.pod { "Nell's letter is on the table." } else { "On the table: Nell's letter, and the thermal pod, glowing." }} The copper pipe runs up into the mountain. The front door is on the left."
+        }
+        world.MOUTH => if fresh && g.stand == BY_CAVE {
+            "Back out at the mouth of the mine. ${if g.falls > 0 { "The cage is still waiting. It can wait." } else { "The cable lift goes straight up to the wizard, for 400 gold." }} The service tunnel behind you is the long way round."
+        } else if fresh && g.by_fall {
+            "You are back at the mouth of the mine, on your own two feet, and your gold is back in your pack. The cage is waiting. There is ice all the way up its cable. By the tunnel, Nell's chalk arrow still points the other way."
+        } else if fresh {
+            "The mouth of the mine. There are two ways up. The cable lift, on the right, goes straight to the wizard for 400 gold, and you have ${g.gold}. The service tunnel, on the left, is a long walk, and that takes food. There is a chalk mark by its entrance, in Nell's hand."
+        } else { "On the right, the cable lift and its fare box. On the left, the service tunnel, with Nell's chalk on the timber. In the snow between them, an iron grate over a stone channel." }
+        world.TUNNEL => if fresh && g.stand == TUNNEL_END {
+            "The service tunnel again, from the far end. The pipe from your kitchen runs along one wall. Against the other there is a crate${if g.plan { "." } else { ", and on it a drawing, in Nell's hand." }}"
+        } else if fresh {
+            "The service tunnel. ${if g.ate { "It is a long walk in, and you eat a meal on the way. That leaves one for the way home, and one to spare. " } else { "" }}The pipe from your kitchen runs along the left wall. On the right there is a crate${if g.plan { "." } else { ", and on it a drawing, in Nell's hand." }}"
+        } else { "Timbers, rails and ice. The pipe runs along one wall, and Nell's crate is against the other${if g.plan { "" } else { ", with a drawing on it" }}. The tunnel goes on to the floodgate, and back to the open air." }
+        world.GATE => if g.open { "The floodgate stands open. Cold air moves through it, down the channel to the millpond. The passage ${if g.stand == WALKWAY { "behind you" } else { "on the right" }} goes on to the furnace." } else if fresh {
+            "${if g.plan { "The floodgate from Nell's plan, and it is shut." } else { "An iron floodgate, shut across a channel. Nell has left her chalk mark beside it." }} The wheel that raises it has lost its handle, and its latch ${if g.thawed { "hangs free" } else { "is frozen solid" }}. The passage ${if g.stand == WALKWAY { "behind you" } else { "on the right" }} goes on to the furnace${if g.thawed { "." } else { ", and there is steam hissing in there." }}"
+        } else { "The floodgate, shut. A wheel with no handle${if g.wedged { ", and your sword through its spokes" } else { "" }}. A latch ${if g.thawed { "that moves freely now" } else { "frozen in a lump of ice" }}. On the right, a passage goes on to the furnace. The tunnel goes back the way you came." }
+        world.FURNACE => if fresh {
+            "The old furnace, cold, and ready to light. On the right, steam from deep under the mountain hisses out of a cracked pipe. Next to it is the chute that takes dinners down to the lower works. On the left there is a hatch, buried in ice. The stairs at the back go up to the wizard."
+        } else { "The furnace, whole and cold. On the right, a cracked pipe is leaking steam, and there is a dinner chute in the wall. On the left, a round hatch, sealed with ice. Past it, stairs go up to the wizard. The floodgate is back the way you came." }
+        _ => if g.won {
+            "The wizard is gone. Meltwater runs down the pillar where he used to hang, and there is firelight in the crack in the floor. There is nothing left to do here. You can go home."
+        } else if fresh && g.deaths > 0 && g.by_steel {
+            "You are back at the doorway, and he has not seen you yet. Steel will not do it: he is as cold as it is. ${if g.warm { "You still have the pod, and it is still warm." } else { "It would take something hot, and the pod is dark. There is steam in the cracked pipe, down at the furnace." }}"
+        } else if fresh && g.deaths > 0 {
+            "You are back at the doorway, and he has not seen you yet. The scepter pulses three times before he fires. Be behind the ridge, halfway down, by the third."
+        } else if fresh {
+            "You are standing in the Cavern of the Evil Wizard. All around you are the carcasses of slain ice dwarfs. They wear the mail of the mine guard. None of them is from Nell's crew."
+        } else { "The wizard hangs in the air above a pillar of ice, scepter burning. A path runs down to him from the doorway. Halfway along it there is a ridge of ice you could hide behind. Back through the doorway, stone steps go down into the mine." }
+    }
+}
+
+/// The one thing to be getting on with. Always on show, in both views.
+pub fn Game.goal(g: Game) -> str {
+    if g.over || g.dead { return "" }
+    match g.room {
+        world.KITCHEN => {
+            if g.won { return if g.called { "Answer the front door" } else { "Knock on the pipe, to see if Nell answers" } }
+            if !g.has(P_KNOCK) { return "Answer Nell: knock on the pipe" }
+            if !g.has(P_LETTER) { return "Read Nell's letter, on the table" }
+            if !g.pod { return "Take the thermal pod, on the table" }
+            "Go out of the front door, and up to the mine"
+        }
+        world.MOUTH => if g.falls > 0 { "Get to the wizard, by the tunnel" } else { "Get to the wizard, by the lift or the tunnel" }
+        world.TUNNEL => if g.plan { "Go on along the tunnel" } else { "See what Nell left on the crate" }
+        world.GATE => {
+            if g.open { return "The gate is open. Go on to the furnace" }
+            // what the gate has to do with anything is for him to work out
+            if !g.has(P_GATE) && !g.thawed { return if g.plan { "Find out how the gate works" } else { "Look around, or go on to the furnace" } }
+            if !g.thawed { return "Open the floodgate: the latch is frozen" }
+            if !g.wedged { return "Open the floodgate: the wheel needs a handle" }
+            "Turn the wheel"
+        }
+        world.FURNACE => if !g.warm { "Refill the pod at the cracked pipe" } else if !g.has(P_HATCH) { "Knock on the hatch, or climb to the wizard" } else if !g.fed && g.food > MEAL { "Send the crew a meal, or climb to the wizard" } else { "Climb the stairs to the wizard" }
+        _ => {
+            if g.won { return "The wizard is gone. Go home" }
+            if !g.warm { return "The pod is dark. Go back down and refill it" }
+            match g.duel.phase {
+                .Charge | .Rapid | .Bolt => if g.stand == FACE { if g.struck { "Beat him, before he fires. Not with steel" } else { "Beat him, before he fires" } } else if g.safe() { "Stay down until he has fired" } else { "Hide behind the ridge, before he fires" }
+                .Calm => if g.stand == FACE { if g.struck { "Fight him while his scepter is dark. Not with steel" } else { "Fight the wizard, while his scepter is dark" } } else { "His scepter is dark. Get to him now" }
+                _ => if g.stand == FACE { if g.struck { "Defeat the wizard. Steel is no use" } else { "Defeat the wizard" } } else if g.stand == COVER { "Stay down, and watch his scepter" } else { "Get to the ice ridge, halfway down to the wizard" }
+            }
+        }
+    }
+}
+
+/// What is written across each film: from when, until when, and what. One thing at a time, and never faster than fifteen letters a second.
+pub struct Caption { pub from: f32, pub to: f32, pub text: str }
+fn cap(from: f32, to: f32, text: str) -> Caption { Caption { from, to, text: text.clone() } }
+pub fn captions(film: str) -> Vec<Caption> {
+    match film {
+        "knocks" => [
+            cap(0.8, 6.2, "The furnace under this mountain feeds every stove in the valley.")
+            cap(6.7, 10.5, "In the first week of winter, it went out.")
+            cap(10.9, 15.7, "Your sister Nell went up with the ice dwarfs to mend it.")
+            cap(16.3, 19.3, "That was nine days ago.")
+            cap(20.1, 23.5, "You are a blacksmith's apprentice.")
+            cap(24.0, 28.9, "This is a thermal pod: one forge fire, sealed in brass.")
+            cap(30.4, 34.3, "And that is Nell, knocking on the pipe.")
+        ]
+        "throw" => [
+            cap(0.1, 4.1, "His scepter flares, one breath too late.")
+            cap(5.0, 10.2, "For the first time in his life, the wizard is warm.")
+        ]
+        "fall" => [
+            cap(0.7, 5.2, "The cage rattles up the mountain, quick as anything.")
+            cap(6.4, 8.4, "Then it stops.")
+        ]
+        "kettle" => [cap(2.4, 7.6, "The kettle boils. Nobody knocks.")]
+        // on the way home, where the gate was opened
+        "water" => [cap(0.3, 6.8, "All day, the water runs out through the open gate, and away to the millpond.")]
+        _ => []
+    }
+}
+
+/// Where he has to be standing to do this, if it matters.
+pub fn Game.reach(g: Game, line: str) -> Option<u64> {
+    if g.dead || g.over || g.asked != Verb.None { return .None }
+    let o = g.sense(line)
+    if o.thing == Thing.It { o.thing = g.last }
+    let near = o.verb != Verb.Look && o.verb != Verb.None
+    let go = o.verb == Verb.Go
+    let n: u64 = match g.room {
+        world.KITCHEN => {
+            if o.names(.Pod) && (g.pod || !near) { return .None }
+            if o.names(.Pod) || o.names(.Letter) || o.verb == Verb.Read || (near && (o.names(.Bread) || o.names(.Table))) { BY_TABLE }
+            else if o.names(.Pipe) && near || o.verb == Verb.Knock && o.thing == Thing.None || near && (o.names(.Stove) || o.names(.Kettle)) { BY_PIPE }
+            else if go && g.pod && !g.won || near && o.names(.Door) || g.won && g.called && go { BY_DOOR } else { return .None }
+        }
+        world.MOUTH => {
+            if o.names(.Lift) && near || o.names(.Fare) || o.names(.Gold) && (o.verb == Verb.Use || o.verb == Verb.Throw) || o.verb == Verb.Pay || go && o.thing == Thing.Shaft { BY_CAGE }
+            else if o.names(.Grate) || o.names(.Channel) || o.names(.Water) { BY_GRATE }
+            else if go && o.names(.Tunnel) || o.names(.Marks) { BY_CAVE } else { return .None }
+        }
+        world.TUNNEL => {
+            if o.names(.Plan) && g.plan { return .None }
+            if o.names(.Plan) || o.names(.Desk) || o.verb == Verb.Read { BY_DESK }
+            else if go && (o.thing == Thing.Back || o.thing == Thing.Door) { TUNNEL_START } else if go { TUNNEL_END } else { return .None }
+        }
+        world.GATE => {
+            if go && (o.names(.Wheel) || o.names(.Latch) || o.names(.Ice) || o.names(.Marks)) { BY_WHEEL }
+            else if go && (o.thing == Thing.Back || o.thing == Thing.Tunnel) { GATE_START }
+            else if go && !o.names(.Gate) && !o.names(.Channel) && !o.names(.Rail) { WALKWAY }
+            else if o.names(.Wheel) || o.names(.Latch) || o.names(.Marks) || near && (o.names(.Gate) || o.names(.Ice) || o.names(.Sword)) || o.verb == Verb.Turn || o.verb == Verb.Warm { BY_WHEEL } else { return .None }
+        }
+        world.FURNACE => {
+            if o.names(.Hatch) && near || o.verb == Verb.Knock && o.thing == Thing.None { BY_HATCH }
+            else if near && (o.names(.Chute) || o.names(.Food) || o.names(.Bread) || o.verb == Verb.Use && o.names(.Nell)) && o.verb != Verb.Eat && o.verb != Verb.Take { BY_CHUTE }
+            else if o.names(.Crack) || near && (o.names(.Pipe) || o.names(.Pod)) || o.verb == Verb.Hold { BY_CRACK }
+            else if o.names(.Plate) || o.names(.Gauge) || near && !go && o.names(.Furnace) { BY_FIRE }
+            else if go && (o.thing == Thing.Back || o.thing == Thing.Gate || o.thing == Thing.Wheel || o.thing == Thing.Tunnel) { FURNACE_START }
+            else if go && o.thing != Thing.Hatch && o.thing != Thing.Furnace { BY_STAIRS } else { return .None }
+        }
+        _ => return .None
+    }
+    .Some(n)
+}
+
+/// A place that is not in this room lies on the way up, or on the way back.
+fn Game.toward(g: Game, t: Thing) -> Thing {
+    // the one in the floor up here is no way down
+    if g.room == world.CAVERN && t == Thing.Crack { return t }
+    let at: u64 = match t {
+        .Stove | .Kettle | .Table | .Bread | .Shelf => 0
+        .Lift | .Fare | .Grate | .Falls => 1
+        .Tunnel | .Desk => 2
+        .Gate | .Wheel | .Latch => 3
+        .Furnace | .Hatch | .Crack | .Coal | .Chute => 4
+        .Wizard | .Scepter | .Pillar | .Ridge | .Dwarfs => 5
+        .Nell => { if g.room == world.FURNACE { return .Hatch } ; if g.room == world.CAVERN { return .Back } ; 4 }
+        .Shaft => if g.room == world.KITCHEN { 5 } else { return t }
+        _ => return t
+    }
+    if g.room == world.CAVERN { return if at == 4 { .Furnace } else if at == 3 { .Gate } else if at == 5 || t == Thing.Lift { t } else { .Back } }
+    if at == g.room || g.room == world.MOUTH && at == world.TUNNEL || g.room == world.FURNACE && at == world.CAVERN { return t }
+    if g.room == world.MOUTH && at > world.TUNNEL { return if at == world.CAVERN { .Out } else { .Tunnel } }
+    if at > g.room { .Out } else { .Back }
+}
+
+// ---- the duel -----------------------------------------------------------------------------------
+
+/// Where he is safe from the bolt.
+fn Game.safe(g: Game) -> bool { g.stand == COVER || g.stand == DOOR }
+
+/// Lets the wizard's clock run, with every frame. Where he waits for his turn it stands still.
+pub fn Game.tick(mut g: Game, dt: f32) {
+    if g.room != world.CAVERN || g.dead || g.won || g.turns { return }
+    g.run(dt)
+}
+
+fn Game.run(mut g: Game, dt: f32) {
+    let d = g.duel
+    if g.reading > 0.0 && (d.phase == Phase.Watch || d.phase == Phase.Calm) { g.reading -= dt; return }
+    if d.phase == Phase.Asleep {
+        if g.stand != DOOR { g.duel = Duel { phase: .Watch, t: 0.0, rounds: d.rounds } }
+        return
+    }
+    let t = d.t + dt
+    match d.phase {
+        .Watch => {
+            if t < g.watch() { g.duel.t = t } else { g.charge(0) }
+        }
+        .Charge => {
+            if t < g.pulse() { g.duel.t = t } else if d.beat < 2 { g.charge(d.beat + 1) } else {
+                g.duel = Duel { phase: .Rapid, rounds: d.rounds }
+                g.sound("rapid")
+            }
+        }
+        .Rapid => if t < g.rapid() { g.duel.t = t } else {
+            g.duel = Duel { phase: .Bolt, rounds: d.rounds }
+            g.sound("bolt")
+        }
+        .Bolt => if t < FLIGHT { g.duel.t = t } else { g.land() }
+        .Calm => if t < g.calm() { g.duel.t = t } else { g.duel = Duel { phase: .Watch, rounds: d.rounds + 1 } }
+        .Asleep => {}
+    }
+}
+
+fn Game.charge(mut g: Game, beat: u64) {
+    g.duel = Duel { phase: .Charge, beat, rounds: g.duel.rounds }
+    g.sound(match beat { 0 => "pulse1", 1 => "pulse2", _ => "pulse3" })
+    // after the first time he knows how it goes, and only wants to be told that it has begun
+    let hid = g.stand == COVER
+    if g.duel.rounds > 0 { if beat == 0 { g.say(if hid { "The scepter flashes again. You keep your head down." } else { "The scepter flashes again. That is one." }) } ; return }
+    g.say(match beat {
+        0 => if hid { "The scepter flashes. You keep your head down." } else { "The scepter flashes, once." }
+        1 => if hid { "A second flash. The ice around you turns pink." } else { "A second flash, brighter." }
+        _ => if hid { "A third." } else { "A third. He levels the scepter at you." }
+    })
+}
+
+fn Game.land(mut g: Game) {
+    g.duel = Duel { phase: .Calm, rounds: g.duel.rounds }
+    if g.safe() {
+        g.sound("shatter")
+        g.act("shatter")
+        if g.stand == COVER {
+            g.earn(P_COVER)
+            g.say("The bolt bursts against the ridge. The scepter goes dark.")
+        } else { g.say("The bolt takes a bite out of the arch above you. The scepter goes dark.") }
+        return
+    }
+    g.dead = true
+    g.by_steel = false
+    g.by_fall = false
+    g.deaths += 1
+    g.asked = .None
+    g.sound("freeze")
+    g.out.push(Event { kind: .Die })
+    g.say("Your hesitancy has cost you dearly. The wizard, sensing your apprehension, unleashes a fatal bolt from the ice scepter.")
+    g.say("With luck, you will thaw in several million years.")
+}
+
+/// Turn-based play: each command moves him one step on.
+fn Game.step(mut g: Game) {
+    if g.room != world.CAVERN || g.dead || g.won { return }
+    match g.duel.phase {
+        .Asleep => g.run(0.0)
+        .Watch => { g.duel.t += WATCH * 0.34; if g.duel.t > WATCH { g.charge(0) } }
+        .Charge => g.run(PULSE)
+        .Rapid => { g.run(RAPID); g.run(FLIGHT) }
+        .Bolt => g.run(FLIGHT)
+        .Calm => { g.duel.t += CALM * 0.34; if g.duel.t > CALM { g.duel = Duel { phase: .Watch, rounds: g.duel.rounds + 1 } } }
+    }
+}
+
+/// How brightly the scepter burns, 0 to 1, and how far it is raised.
+pub fn Game.glow(g: Game) -> f32 {
+    let d = g.duel
+    match d.phase {
+        .Charge => { let k = world.clamp01(d.t / g.pulse()); let peak = 0.45 + 0.2 * d.beat.to_f32(); 0.12 + peak * std.f32.pow(std.f32.max(std.f32.sin(k * std.f32.PI), 0.0), 0.7) }
+        .Rapid => 0.6 + 0.4 * std.f32.abs(std.f32.sin(d.t * 18.0))
+        .Bolt => 1.0
+        .Calm => 0.02
+        _ => 0.14
+    }
+}
+pub fn Game.aim(g: Game) -> f32 {
+    let d = g.duel
+    match d.phase {
+        .Charge => world.smooth(0.0, 3.0, d.beat.to_f32() + d.t / g.pulse()) * 0.62
+        .Rapid => 0.62 + 0.1 * world.clamp01(d.t / g.rapid())
+        .Bolt => 1.0
+        .Calm => 1.0 - world.smooth(0.0, 1.4, d.t)
+        _ => 0.0
+    }
+}
+
+// ---- commands -----------------------------------------------------------------------------------
+
+/// Reads a line as someone standing in this room would mean it: left and right are whatever is there.
+pub fn Game.sense(g: Game, line: str) -> Order {
+    let o = read(line)
+    if o.verb == Verb.Go && g.room == world.MOUTH && std.text.contains(o.odd, "PRINT") { o.thing = .Tunnel }
+    // one letter is enough of a direction
+    if o.words == 1 && g.asked == Verb.None {
+        let to = match std.text.ascii_upper(std.text.trim(line).byte(0)) { 'N' => Thing.Out, 'S' => Thing.Back, 'E' => Thing.Right, 'W' => Thing.Left, 'U' => Thing.Shaft, 'D' => Thing.Back, _ => Thing.None }
+        if (std.text.trim(line).len() == 1 || std.text.upper(std.text.trim(line)) == "UP") && to != Thing.None { o.verb = .Go; o.thing = to; o.odd = "" }
+    }
+    // the pipe is for knocking on
+    if o.verb == Verb.Use && o.thing == Thing.Pipe && o.other == Thing.None && g.room != world.FURNACE { o.verb = .Knock }
+    if o.verb == Verb.Take && o.thing == Thing.None && (o.odd == "ALL" || o.odd == "EVERYTHING") { o.thing = if g.room == world.KITCHEN && !g.pod { .Pod } else if g.room == world.TUNNEL && !g.plan { .Plan } else if g.wedged { .Sword } else { .None } }
+    if o.verb == Verb.Go && !g.won { o.thing = g.toward(o.thing) }
+    // the only stairs up here are the ones he came by
+    if o.verb == Verb.Go && o.thing == Thing.Shaft && g.room == world.CAVERN {
+        let s = std.text.upper(line)
+        if (s.contains("CLIMB") || s.contains("UP") || s.contains("ASCEND") || o.named != "STAIRS" && o.named != "STEPS" && o.named != "STAIR") && !s.contains("DOWN") { o.named = "UP" }
+    }
+    if o.thing != Thing.Left && o.thing != Thing.Right { return o }
+    let left = o.thing == Thing.Left
+    o.thing = match g.room {
+        world.KITCHEN => if left { .Door } else { .Stove }
+        world.MOUTH => if left { .Tunnel } else { .Lift }
+        world.TUNNEL => if left { .Pipe } else { .Desk }
+        world.GATE => if left { .Gate } else { .Out }
+        world.FURNACE => if left { .Hatch } else { .Crack }
+        _ => if left { .Out } else { .Door }
+    }
+    o
+}
+
+/// Things that are there to be seen and nothing more. Empty if there is no such thing here.
+fn Game.detail(g: Game, w: str) -> str {
+    match w {
+        "ROOF" | "CEILING" | "RAFTERS" => if g.room != world.MOUTH || w != "ROOF" { return match g.room {
+            world.KITCHEN => "Black with a hundred winters of dinners. Not this winter's."
+            world.CAVERN => "It goes up until the light gives out. Everything up there is pointing down."
+            world.MOUTH => "There isn't one. Only sky."
+            world.GATE => "Ice, and a row of icicles as long as your arm. You decide not to stand under it."
+            world.FURNACE => "There is a crack in it, right over the furnace, and a thin blue light in the crack. That is the wizard's floor."
+            _ => "Timbers, and the mountain leaning on them."
+        } }
+        "SKY" | "STARS" | "STAR" | "AURORA" | "NORTHERN" | "MOON" | "NIGHT" => return match g.room {
+            world.KITCHEN => "Through the window: clear, and full of stars. Clear nights are the cold ones."
+            world.MOUTH => "Green light, folding and unfolding over the mountain. It doesn't warm anything either."
+            world.CAVERN => "A little moonlight comes down through a crack in the mountain. The rest of the light is his."
+            _ => "You can't see it from in here."
+        }
+        "FOOTPRINT" | "FOOTPRINTS" | "PRINTS" | "BOOTPRINTS" => return match g.room { world.MOUTH => "One pair of boots, and a good many smaller ones, going into the tunnel. None of them go near the lift. One small pair comes out, goes down to the village, and goes back in. That was your letter.", world.CAVERN => "Going down. None coming back.", _ => "" }
+        _ => {}
+    }
+    match g.room {
+        world.KITCHEN => match w {
+            "CANDLE" | "FLAME" | "WICK" | "LIGHT" | "LIGHTS" => "Half burned. You have been making it last."
+            "CUP" | "CUPS" | "MUG" | "MUGS" => "Two. Hers has a chip in it. You set it out every night anyway."
+            "CHAIR" | "CHAIRS" | "SEAT" | "STOOL" => "Two chairs. One of them has not been sat in for nine days."
+            "COAT" | "COATS" | "HOOK" => "Yours is on its hook. The hook beside it is Nell's, and it is empty. You have your suit on already. It is warmer, and a good deal pinker."
+            "HORSESHOE" | "SHOE" | "LUCK" => "The first one you ever made. It came out crooked. Nell hung it by the door, and said crooked was where the luck would catch."
+            "BED" | "BEDROOM" => "Upstairs. You have not been using it much."
+            "PAN" | "PANS" | "POTS" => "Nell's pans, in order of size. She says it is not a rule. It is a rule."
+            "ONION" | "ONIONS" => "Last autumn's. They will be soup, when there is a stove to make soup on."
+            "LOG" | "LOGS" | "WOOD" | "FIREWOOD" | "KINDLING" => "Four logs, all that is left. They have been in this family longer than some chairs."
+            "JAR" | "JUG" | "JUGS" | "BOWL" | "BOWLS" => "Clean, and empty, and very cold."
+            "SNOWMAN" => "Nell made it, the day before she left. It is wearing your other hat. It is the only person in the valley who is happy with the weather."
+            "FENCE" | "YARD" | "GARDEN" => "Snow up to the second rail. There is one trodden path through it, and it goes to the mountain."
+            "TREES" | "TREE" | "PINES" | "WOODS" | "FOREST" => "Pines, holding their breath under the snow."
+            "FORGE" | "BENCH" | "ANVIL" | "HAMMER" | "HAMMERS" | "TONGS" | "TOOLS" => "Your end of the kitchen. Small jobs, when it is too cold to walk to the forge. It has been a winter of small jobs."
+            "RUG" => "Nell's. It hides the burn from the time you brought work home."
+            "BROOM" => "It has stood in that corner so long that it has left a mark."
+            "SMOKE" | "CHIMNEY" | "CHIMNEYS" | "HOUSES" | "ROOFS" => if g.won { "That is steam, not smoke. There is heat in every house." } else { "A few of them are smoking. By now it is mostly chairs." }
+            "RIVER" => if g.won { "There is black water showing in the middle of it, and it is moving." } else { "Frozen from bank to bank, down past the last of the houses. The mill wheel is stuck in it." }
+            "ROAD" | "TRAIL" => "Up through the pines to the mine. One trodden path, and everything on it goes one way."
+            "SILL" | "FROSTING" => "Snow on the outside of it, and a little on the inside."
+            _ => ""
+        }
+        world.MOUTH => match w {
+            "LAKE" | "SHORE" | "RIVER" => "Frozen from one side to the other. If there were any water in this channel, that is where it would end up."
+            "SMOKE" | "CHIMNEY" | "CHIMNEYS" | "ROOF" | "ROOFS" | "HOUSES" | "HOMES" => "Smoke from five chimneys out of twenty-six. By now it is mostly chairs."
+            "MOUNTAINS" | "PEAKS" | "HILLS" => "More of the same, for as far as there is anything."
+            "TREES" | "TREE" | "PINES" | "WOODS" | "FOREST" => "Pines, up to their elbows in snow."
+            "PULLEY" | "WINCH" | "TOWER" => "It still turns. It is about the only thing up here that does."
+            "POST" | "POSTS" | "STAKE" | "STAKES" => "They mark the trail, so that whoever comes up in a blizzard can tell where the mountain stops."
+            "TRAIL" => "Steps cut in the snow, a day old. They go down to the village, and that is where they can stay."
+            "EDGE" | "BRINK" | "DROP" | "CORNICE" => "The ledge stops. The snow doesn't, for a good while."
+            "PLANK" | "PLANKS" | "BRIDGE" => "They carry the path over the channel."
+            "LIGHT" | "LIGHTS" => "Green light, folding and unfolding over the mountain. It doesn't warm anything either."
+            _ => ""
+        }
+        world.TUNNEL => match w { "ORE" => "There is a little of it left between the sleepers. Nobody has come back for it.", "LIGHT" | "LIGHTS" => "A lantern, a long way in. Somebody filled it for a long wait.", "CUP" | "MUG" | "RING" => "Only the ring it left.", _ => "" }
+        world.GATE => match w {
+            "CHAIN" | "SCREW" | "ROD" => "It runs from the wheel up to the top of the gate. What the wheel does, the gate does."
+            "WALKWAY" | "PASSAGE" | "WAY" => "A passage through the rock. Somewhere at the other end, something is hissing."
+            _ => ""
+        }
+        world.FURNACE => match w {
+            "PASSAGE" | "WAY" => "It goes back to the floodgate."
+            "CHIMNEY" | "FLUE" | "FLUES" => "Five copper pipes, going up into the rock. One for every street in the valley."
+            "LIGHT" | "LIGHTS" => "Blue, from the top of the stairs. Red, from the crack in the pipe. You know which you prefer."
+            _ => ""
+        }
+        _ => match w { "LIGHT" | "LIGHTS" | "MOONLIGHT" => "Moonlight, through a crack in the mountain. And his.", _ => "" }
+    }
+}
+
+/// Everything typed, clicked or pointed at arrives here as a line of text.
+pub fn Game.play(mut g: Game, line: str) {
+    let o = g.sense(line)
+    if o.verb == Verb.Shift && o.thing == Thing.None { g.out.push(Event { kind: .Shift }); return }
+    if o.verb == Verb.Music || std.text.upper(line).contains("MUSIC") && (o.verb == Verb.Turn || o.verb == Verb.No || o.verb == Verb.None) { g.music(line); return }
+    if o.verb == Verb.Restart { let hushed = g.hushed; g = begin(); g.hushed = hushed; return }
+    // the story is over. Only when it went wrong is there anything to try again
+    if g.over { if o.verb == Verb.Retry && !g.open { g.rewind() } ; return }
+    if g.dead { g.revive(); return }
+    if o.words == 0 { return }
+    // a bare noun answers the question just asked
+    if g.asked != Verb.None {
+        let v = g.asked
+        g.asked = .None
+        if o.verb == Verb.Pack {
+            // he may look before he answers
+            g.pack()
+            g.asked = v
+            return
+        }
+        if v == Verb.Pay {
+            // LEAVE and GET OUT are ways of saying no
+            let s = " ${std.text.upper(line)}"
+            if o.verb == Verb.No || o.verb == Verb.Go && (s.contains(" OUT") || s.contains("LEAVE") || s.contains("EXIT")) { g.say("You keep your gold."); return }
+            if o.verb == Verb.Yes || o.verb == Verb.Pay || o.thing == Thing.Gold && o.verb != Verb.Look || o.verb == Verb.Go && (o.thing == Thing.None || o.thing == Thing.Lift || o.thing == Thing.Out || o.thing == Thing.Shaft) { g.ride(); return }
+        } else if o.verb == Verb.None && o.thing != Thing.None {
+            o = Order { verb: v, thing: .Wizard, other: o.thing, words: 3 }
+        }
+    }
+    if o.thing == Thing.It { o.thing = g.last }
+    if o.other == Thing.It { o.other = g.last }
+    if o.thing != Thing.None && o.thing != Thing.Out && o.thing != Thing.Back && o.thing != Thing.Room { g.last = o.thing }
+    // a thing by itself means look at it
+    if o.verb == Verb.None && o.thing != Thing.None { o.verb = .Look }
+    let heard = g.out.len()
+    g.obey(o)
+    g.reading = 0.0
+    if g.room == world.CAVERN { for i in heard..g.out.len() { if g.out[i].kind == Kind.Say { g.reading = std.f32.min(g.reading + g.out[i].text.len().to_f32() * 0.04, 5.0) } } }
+    if !g.turns { return }
+    let told = g.out.len()
+    g.step()
+    // where waiting brings something, that is what there is to say about it
+    if o.verb == Verb.Wait && g.out.len() > told && told > heard { for i in told..g.out.len() { if g.out[i].kind == Kind.Say { for k in heard..told { if g.out[k].kind == Kind.Say { g.out[k].text = "" } } } } ; let kept: Vec<Event> = []; for e in g.out { if e.kind != Kind.Say || e.text != "" { kept.push(e.clone()) } } ; g.out = move kept }
+}
+
+/// MUSIC OFF, MUSIC ON, or MUSIC for whichever it is not.
+fn Game.music(mut g: Game, line: str) {
+    let s = std.text.upper(line)
+    g.hushed = if s.contains("UNMUTE") || s.contains(" ON") || s.contains("START") || s.contains("PLAY") { false } else if s.contains("MUTE") || s.contains("OFF") || s.contains("STOP") || s.contains("NO ") { true } else { !g.hushed }
+    g.say(if g.hushed { "Music off. Only the mountain, then." } else { "Music on." })
+}
+
+fn Game.revive(mut g: Game) {
+    g.dead = false
+    g.out.push(Event { kind: .Thaw })
+    // the same night, before he paid
+    if g.by_fall { g.gold += FARE; g.enter(world.MOUTH, 3); g.by_fall = false } else { g.enter(world.CAVERN, DOOR) }
+}
+
+/// Another try, for those who heard only the kettle: the same night, from the mouth of the mine.
+fn Game.rewind(mut g: Game) {
+    let turns = g.turns
+    let hushed = g.hushed
+    let read = g.has(P_LETTER)
+    g = Game { room: world.MOUTH, stand: 3, pod: true, turns, hushed, score: if read { 60 } else { 50 }, earned: if read { 7 } else { 3 }, pocket: !read }
+    g.out.push(Event { kind: .Room, n: world.MOUTH })
+    g.card("The same night, before any of it. The wizard is still up there. Nell is still knocking.")
+    g.say("${g.describe(true)}${if g.pocket { " Nell's letter is in your pocket. You still have not read it." } else { "" }}")
+}
+
+fn Game.obey(mut g: Game, o: Order) {
+    match o.verb {
+        .Help => { g.help(); return }
+        .Pack => { g.pack(); return }
+        .Score => {
+            let here = g.left(g.room)
+            g.say("You have ${g.score} of ${TOTAL} points, for ${g.found()} of ${POINTS.len()} discoveries. You earn them by finding things out, and by putting things right. ${if g.over || g.won { "" } else if here == 0 { "There is nothing left to find in this place." } else if here == 1 { "There is one more to find in this place." } else { "There are ${here} more to find in this place." }}")
+            return
+        }
+        .Turns => {
+            g.turns = !g.turns
+            g.say(if g.turns { "Turn-based. The wizard will wait for you to finish typing." } else { "Real time. The wizard will not wait." })
+            return
+        }
+        .Yes | .No => { g.say("To what?"); return }
+        .Wait => {
+            if g.won && g.room == world.CAVERN { g.after(o); return }
+            if g.room == world.CAVERN && !g.won { g.say(if g.stand == COVER { "You wait behind the ridge." } else { "You wait. He does not mind." }) } else if g.won && g.room == world.KITCHEN { g.home(o) } else { g.say("Time passes. It gets no warmer.") }
+            return
+        }
+        .Eat => {
+            if !g.won && o.thing == Thing.Kettle || o.thing == Thing.Water || o.thing == Thing.Ice { g.say("It is ice. It would only make you colder."); return }
+            // his meals are for walking on, and he knows it
+            if o.thing == Thing.None && o.odd == "" || o.thing == Thing.Food || o.thing == Thing.Bread { g.say(if g.food < MEAL { g.larder() } else { "Not yet. ${g.larder()}" }) } else { g.say("You are not that hungry.") }
+            return
+        }
+        .Drink => { g.say(if g.won && g.room == world.KITCHEN { "Not yet. Tea is for when everybody is home." } else { "Everything there is to drink is frozen." }); return }
+        .Hide => if g.room != world.CAVERN || g.won { g.say(if g.won { "There is nobody left to hide from." } else { "There is nothing down here to hide from. He is upstairs." }); return }
+        .None => {
+            if o.odd == "SWIM" { g.say("It is all ice. You would bounce."); return }
+            if o.odd == "QUIT" || o.odd == "SAVE" || o.odd == "LOAD" { g.say(if o.odd == "QUIT" { "Close the window when you have to. It is a short mountain, and it will be here." } else { "There is no need. It is a short mountain, and he always lets you try again." }); return }
+            if o.odd == "SURRENDER" && g.room == world.CAVERN { g.say("He does not want your surrender. He wants you to stop being warm."); return }
+            if o.odd == "DIG" { g.say("The ground is frozen as far down as you are tall."); return }
+            if o.odd == "JUMP" || o.odd == "DANCE" || o.odd == "SING" { g.say(if o.odd == "JUMP" { "You jump. You land. Nothing has thawed." } else if o.odd == "DANCE" { "A short one. It is mostly stamping, but it does warm the feet." } else { "You hum something your mother used to. It comes back off the walls a little flat." }); return }
+            g.say(if o.odd != "" { "You don't know how to \"${std.text.lower(o.odd)}\". Try an action and a target, like LOOK AT PIPE. Or HELP." } else { "Try an action and a target, like LOOK AT PIPE. Or HELP." })
+            return
+        }
+        .Smell => { g.say(if g.room == world.FURNACE { "Hot copper, faintly. The best thing you have smelled in weeks." } else { "Cold has no smell. That is how you know it is winning." }); return }
+        .Talk => {
+            if g.called { g.home(o); return }
+            if g.room != world.CAVERN { g.say(if o.thing == Thing.Wizard { if g.won { "There is nobody left to talk to." } else { "He can't hear you from here. You would like to keep it that way." } } else { "Your voice goes nowhere. The pipe carries knocks, not words." }); return }
+            if o.thing == Thing.Nell && !g.won { g.say("You would have to shout, and he would hear you first. Knock."); return }
+        }
+        _ => {}
+    }
+    if o.verb == Verb.Retry { g.say(if g.deaths > 0 { "You are trying again already. RESTART begins from your kitchen." } else { "There is nothing to try again yet. RESTART begins from your kitchen." }); return }
+    if o.verb == Verb.Warm && (o.thing == Thing.You || o.thing == Thing.None && (o.odd == "HANDS" || o.odd == "HAND" || o.odd == "FINGERS" || o.odd == "FEET" || o.odd == "TOES" || o.odd == "FACE")) {
+        g.say(if g.pod && g.warm { "You hold the pod in both hands for a moment. Your fingers come back, one at a time." } else { "You blow on your hands. It helps until you stop." })
+        return
+    }
+    if o.verb == Verb.Take && o.thing == Thing.None && (o.odd == "ALL" || o.odd == "EVERYTHING") { g.say("You have all you need from here."); return }
+    if o.thing == Thing.None && o.odd != "" {
+        // a word for something that nothing depends on
+        let seen = g.detail(o.odd)
+        if g.room == world.KITCHEN && std.text.contains(seen, "luck would catch") { g.luck = true }
+        if o.verb == Verb.Look || o.verb == Verb.Read || o.verb == Verb.Go && seen != "" { g.say(if seen != "" { seen } else { "You see no ${std.text.lower(o.odd)} here." }); return }
+        if o.verb == Verb.Take { g.say(if seen != "" { "You leave it where it is." } else { "You see no ${std.text.lower(o.odd)} here." }); return }
+        if seen != "" { g.say(if o.odd == "CANDLE" && (o.verb == Verb.Close || o.verb == Verb.Turn) { "No. You can see it from the mountain. That is what it is for." } else { "It is fine as it is." }); return }
+    }
+    if o.verb == Verb.Look && (o.thing == Thing.None || o.thing == Thing.Room) { g.say(g.describe(false)); return }
+    if o.thing == Thing.Lantern && (o.verb == Verb.Turn || o.verb == Verb.Close) { g.say(if g.room == world.TUNNEL || g.room == world.GATE || g.room == world.MOUTH { "Leave it burning. Somebody may need to find their way out." } else { "There is no lantern in here." }); return }
+    if g.pockets(o) { return }
+    if g.here(o) { return }
+    // going to something that is in the room is as good as looking at it
+    if o.verb == Verb.Go && o.thing != Thing.None && g.here(Order { verb: .Look, thing: o.thing, words: 3 }) { return }
+    if o.verb == Verb.Look || o.verb == Verb.Read || o.thing != Thing.None && o.verb != Verb.Go && o.verb != Verb.Drop && !g.sees(o.thing) { g.say(g.afar(o.thing, o.snow)); return }
+    if o.verb == Verb.Listen { g.say("Wind, and ice settling."); return }
+    if o.thing == Thing.None { g.say(match o.verb { .Take => "Take what?", .Open => "Open what?", .Throw => "Throw what?", _ => "It is not clear what you want to do that to." }); return }
+    g.say(match o.verb {
+        .Take => "You leave it where it is.", .Go => "You can't get there from here.", .Attack | .Cut => match o.thing { .Bread | .Letter | .Plan | .Curtains | .Window | .Kettle | .Table | .Stove | .Shelf | .Door | .Desk | .Lantern | .Nell | .You | .Food => "It has done nothing to deserve that.", _ => "You hit it. It rings. Nothing gives." }, .Warm => "That would be a waste of the pod. It holds one charge."
+        .Knock => "It gives back a dull sound.", .Turn => "It doesn't turn.", .Open => "It doesn't open.", .Throw => "Not that. Not here.", .Drop => "You aren't carrying that.", .Pay => if g.room == world.CAVERN { "You hold out the purse. He has no use for gold. There is nothing up here to spend it on." } else { "There is nobody here to pay." }, .Use => "You can't see what good that would do.", _ => "Nothing comes of it."
+    })
+}
+
+/// What he knows of something that is not here to be seen.
+fn Game.afar(g: Game, t: Thing, snow: bool) -> str {
+    let up = g.room == world.KITCHEN || g.room == world.MOUTH
+    match t {
+        .Wizard | .Eyes | .Beard | .Scepter => if up { "He is up in the mountain, behind that blue light. You can't see him from here, and you hope it works both ways." } else { "Not here. But all this ice is his, and there is more of it the further up you go." }
+        .Coal => if g.room == world.TUNNEL { "Long gone. Only the rails are left." } else { "You see nothing like that here." }
+        .Furnace | .Crack | .Gauge => if t == Thing.Crack && g.room == world.KITCHEN { "High on the mountain, thin and blue. That is where he lives." } else { match g.room {
+            world.KITCHEN | world.MOUTH => "It is deep in the mine. When it is lit, it heats every house in the valley."
+            world.CAVERN => "It is right under you, at the bottom of the stairs, waiting for somebody to light it."
+            _ => "It is further in. All the pipes lead to it."
+        } }
+        .Gate | .Latch | .Wheel => match g.room {
+            world.KITCHEN => if t == Thing.Wheel { "The mill wheel is down by the river, frozen in. It has not turned in years." } else { "Not here. It is somewhere up in the mine." }
+            world.CAVERN => if g.open { "It is a long way below you, and it is open. That will matter." } else { "It is a long way below you, and it is shut." }
+            world.FURNACE => "It is back the way you came, through the passage."
+            world.MOUTH => if t == Thing.Wheel { "You can just make out the mill wheel from here, down by the river. It has not turned in years." } else { "Not here. It is somewhere further in." }
+            _ => if g.plan { "Not here. By Nell's drawing it is further along." } else { "Not here. It is somewhere further in." }
+        }
+        .Hatch => if up { "Nell, and the ice dwarfs who went with her to mend the furnace. That was nine days ago. Since then there has been only the knocking." } else { "They are somewhere below you. You can hear them, when you knock." }
+        .Channel => if g.room == world.KITCHEN { "The mill is down by the river. No water, so no flour. It has been a winter for making do." } else { "Not here. But water always finds its way down." }
+        .Water => if g.room == world.KITCHEN { "There is some in the kettle." } else if g.room == world.CAVERN { "All of it is ice, for now. A good deal of it is him." } else { "There isn't any. It is all ice." }
+        .Ice => "On the inside of the window, now."
+        .Stove | .Kettle | .Table | .Bread => "At home, going cold."
+        .Window => if snow { "Trodden hard. A lot of boots have been through here." } else { "You can't see it from in here." }
+        _ => "You see nothing like that here."
+    }
+}
+
+/// Whether there is such a thing in this room, or on him.
+fn Game.sees(g: Game, t: Thing) -> bool {
+    let c = g.clone()
+    c.out.clear()
+    let o = Order { verb: .Look, thing: t, words: 3 }
+    c.pockets(o) || c.here(o)
+}
+
+/// Hands an order to the room he is in.
+fn Game.here(mut g: Game, o: Order) -> bool {
+    match g.room {
+        world.KITCHEN => if g.won { g.home(o); true } else { g.kitchen(o) }
+        world.CAVERN => if g.won { g.after(o); true } else { g.cavern(o) }
+        world.MOUTH => g.mouth(o)
+        world.TUNNEL => g.tunnel(o)
+        world.GATE => g.gate(o)
+        _ => g.furnace(o)
+    }
+}
+
+/// What he has to eat, and what for.
+fn Game.larder(g: Game) -> str {
+    if g.food < MEAL { "There is nothing left to eat." } else if g.food < MEAL * 2 { if g.won && g.room == world.KITCHEN { "There is one meal left in your pack." } else { "You have one meal left, and that is for the walk home." } } else if !g.walked { "You have three meals. A long walk takes one: that is one for the tunnel, one for the way home, and one to spare." } else {
+        "You have two meals. One is for the walk home. The other is to spare, and Nell's crew ${if g.has(P_HATCH) { "have had nothing for nine days." } else { "may be hungrier than you are." }}"
+    }
+}
+/// Things he carries can be looked at anywhere.
+fn Game.pockets(mut g: Game, o: Order) -> bool {
+    if o.verb == Verb.Take {
+        let have = match o.thing {
+            .Pod => if g.pod { "You have it already. ${if g.warm { "It is warm in your hand." } else { "It has gone dark. It wants heat." }}" } else { "" }
+            .Sword => if !g.wedged { if g.room == world.CAVERN && g.stand == FACE && !g.won { "It is in your hand already." } else { "You have it already. It hangs at your belt." } } else { "" }
+            .Plan => if g.plan { "You have it already, folded in your pack." } else { "" }
+            .Gold => "It is in your pack."
+            .Food => if g.room == world.KITCHEN { "" } else { "It is in your pack." }
+            _ => ""
+        }
+        if have == "" { return false }
+        g.say(have)
+        return true
+    }
+    if o.thing == Thing.Plan && o.verb == Verb.Read && g.plan && g.room != world.TUNNEL { g.read_plan(); return true }
+    if o.thing == Thing.Letter && (o.verb == Verb.Read || o.verb == Verb.Look) && g.room != world.KITCHEN { if g.pocket { g.unfold(); return true }; g.say(if g.has(P_LETTER) { "You left it on the table. You know it by heart. \"Before you melt anything, look where the water goes.\"" } else { "You left it on the table. You never read it." }); return true }
+    if o.verb != Verb.Look && o.verb != Verb.Drop { return false }
+    if o.verb == Verb.Drop && o.names(.Food) && g.room == world.FURNACE { return false }
+    if o.verb == Verb.Drop && (o.thing == Thing.Sword && !g.wedged || o.thing == Thing.Plan && g.plan || o.thing == Thing.Gold || o.thing == Thing.Food) { g.say("You hold on to it. You may need it."); return true }
+    match o.thing {
+        .Pod => if g.pod {
+            if o.verb == Verb.Drop { g.say("Nell asked for it. No."); return true }
+            if g.room == world.CAVERN { g.earn(P_CHECK) }
+            g.say(if g.warm { "A brass capsule the size of a small loaf. Miners carry them to thaw frozen valves. ${if g.refilled { "This one is full of the mountain's own fire" } else { "You filled this one at the forge yourself" }}, and through the glass you can see ${if g.refilled { "it glow" } else { "the fire in it" }}. One charge. Then it wants filling again, from something hot." } else { "The glass is dark. The heat has gone out of it. Anything hot enough would fill it again: a forge, a furnace, a steam pipe." })
+            return true
+        }
+        .Sword => { g.say(if g.wedged { "It is where you left it, through the spokes of the wheel." } else { "A plain steel sword, as long as your leg. The first one you ever forged on your own. It is not very sharp, but it does not bend." }); return true }
+        .Gold => { g.say("${g.gold} in gold. It buys travel. It does not buy much else up here."); return true }
+        .Food => { g.say(g.larder()); return true }
+        .You => { g.say("An apprentice blacksmith. Good arms, singed eyebrows, and a pink suit so they can find you in the snow."); return true }
+        .Plan => if g.plan && g.room != world.TUNNEL { g.read_plan(); return true }
+        .Nell => { g.say("Your little sister. Taught herself to talk through pipes. Three knocks means \"I'm here.\" ${if g.won { if g.open { "And here is getting closer." } else { "You are still listening for it." } } else { match g.room { world.KITCHEN | world.MOUTH => "", world.TUNNEL | world.GATE => "And here is close, now, and below you.", world.FURNACE => "And here is under that hatch.", _ => "And here is right under your boots." } }}"); return true }
+        _ => {}
+    }
+    false
+}
+
+fn Game.help(mut g: Game) {
+    g.say(match g.room {
+        world.KITCHEN => if g.won { if g.called { "Somebody is at the front door. OPEN DOOR." } else { "KNOCK ON PIPE, and listen for an answer." } } else { "Type an action and a target: KNOCK ON PIPE. TAKE POD. READ LETTER. GO OUT. You get points for finding things out and putting things right: SCORE tells you how you are doing. MUSIC turns the music off, and on again." }
+        world.MOUTH => if g.falls > 0 { "The lift will not hold you. ENTER TUNNEL. It may be worth a LOOK AT GRATE first." } else { "The lift is quick and costs gold. The tunnel is slow and costs food. RIDE LIFT, or ENTER TUNNEL. LOOK AT them both before you choose, and at the GRATE." }
+        world.TUNNEL => "TAKE PLAN from the crate. KNOCK ON PIPE, to hear Nell. Then GO ON."
+        world.GATE => if g.open { "The gate is open. GO ON to the furnace." } else if !g.thawed { "The latch is frozen, and you are carrying something warm. WARM LATCH WITH POD." } else if !g.wedged { "The wheel needs a handle, and you have a sword." } else { "TURN WHEEL." }
+        world.FURNACE => if !g.warm { "The cracked pipe on the right is leaking hot steam. HOLD POD TO CRACK." } else { "LOOK AT FURNACE. KNOCK ON HATCH. ${if g.fed { "" } else { "The chute goes down to the lower works: SEND FOOD DOWN. " }}CLIMB STAIRS when you are ready." }
+        _ => if g.won { "It is over. GO HOME." } else if !g.warm { "The pod is dark. GO BACK down and fill it at the cracked pipe." } else { "Three pulses, then a bolt. HIDE BEHIND RIDGE and it will break there. Then get close. ${if g.struck { "Steel is as cold as he is, so THROW POD." } else { "You have a sword and a warm pod: FIGHT WIZARD, with one or the other." }} TURNS makes him wait for you." }
+    })
+}
+
+fn Game.unfold(mut g: Game) {
+    g.earn(P_LETTER)
+    g.act("letter")
+    g.sound("paper")
+    g.say("\"${world.NELL_WROTE} N.\"")
+}
+/// Whether there is a letter in his pocket that he ought to have read by now.
+pub fn Game.unread(g: Game) -> bool { g.pocket && !g.has(P_LETTER) }
+
+fn walks(food: u64) -> str { let n = food / MEAL; if n == 1 { "one long walk" } else { "$n long walks" } }
+
+fn Game.pack(mut g: Game) {
+    let s = "You are carrying "
+    if g.pod { s.push(if g.warm { "a thermal pod, glowing; " } else { "a thermal pod, dark; " }) }
+    if !g.wedged { s.push("a sword; ") }
+    if g.plan { s.push("Nell's drainage plan; ") }
+    s.push("${g.gold} gold and food for ${walks(g.food)}.")
+    g.say(s)
+}
+
+// ---- the kitchen --------------------------------------------------------------------------------
+
+fn Game.kitchen(mut g: Game, o: Order) -> bool {
+    match (o.verb, o.thing) {
+        (.Knock, .Pipe) | (.Knock, .None) => {
+            g.act("knock")
+            g.sound("knock3")
+            g.sound("answer")
+            g.earn(P_KNOCK)
+            g.say("You knock three times. You wait. Faintly, from somewhere up the mountain, three knocks come back. Nell is alive.")
+        }
+        (.Listen, .Pipe) | (.Listen, .None) => { g.sound("pipe"); g.say("Three knocks, and a wait. Three knocks, and a wait. She wants an answer.") }
+        (.Look, .Pipe) | (.Look, .Gauge) => g.say("Copper, as thick as your wrist. It brings the furnace's heat down to your stove, when there is any. The gauge is on nothing. Nell uses the pipe as a telegraph.")
+        (.Take, .Pod) => {
+            g.pod = true
+            g.act("take")
+            g.sound("take")
+            g.earn(P_POD)
+            g.say("You take the pod. It is warm all the way to your elbow. A whole forge fire, sealed in brass. It holds one charge, and then it wants filling again.")
+        }
+        (.Look, .Pod) => g.say("A brass thermal pod. Miners carry them to thaw frozen valves. Nell left you this one, and you filled it at the forge. It holds one charge.")
+        (.Read, .None) | (.Read, .Table) | (.Read, .Letter) | (.Look, .Letter) | (.Take, .Letter) => {
+            g.unfold()
+        }
+        (.Look, .Window) => g.say("The valley, dark from end to end. In a few of the houses they are burning the furniture. High on the mountain there is a crack of blue light. That is where he lives. Down by the river the mill wheel is frozen. It has not turned in years.")
+        (.Look, .Stove) | (.Open, .Stove) => g.say("Cold iron. It gets its heat from the pipe, and there has been none since the first week of winter.")
+        (.Light, _) | (.Warm, .Stove) | (.Use, .Stove) | (.Use, .Pod) => g.say("One pod would warm one kitchen for one night. Nell needs it more than the kitchen does.")
+        (.Look, .Kettle) | (.Take, .Kettle) => g.say("Nell's kettle. There is ice in it.")
+        (.Look, .Table) => g.say(if g.pod { "Bread, two cups, a candle, and Nell's letter." } else { "Bread, two cups, a candle, Nell's letter, and the thermal pod, glowing to itself." })
+        (.Take, .Bread) | (.Take, .Food) => g.say("You have three meals packed: one for the walk in, one for the walk home, and one to spare. Leave some for when she's back.")
+        (.Look, .Bread) => g.say("Yesterday's. You could shoe a horse with it.")
+        (.Look, .Shelf) => g.say("Four plates. Two hooks. Your coat is on one. Nell's is gone from the other.")
+        (.Open, .Curtains) => g.say("They are open. There isn't much out there to shut out.")
+        (.Look, .Ledge) => g.say("Boards. You swept them, to have something to do.")
+        (.Look, .Timber) | (.Look, .Cliff) => g.say("Plaster and oak. It keeps the wind out. That is all it can do.")
+        (.Look, .Curtains) => g.say("Pink. Nell chose them. You came round to it.")
+        (.Look, .Door) => g.say("Oak. Beyond it, the road to the mountain.")
+        (.Close, .Door) => g.say("It is shut. It is all that keeps the winter on the mountain.")
+        (.Knock, .Door) => g.say("It is your own door, and you are on the inside of it.")
+        (.Open, .Window) => g.say("Frozen shut. It is one thing the ice is good for.")
+        (.Take, .Shelf) | (.Use, .Shelf) => g.say("You leave it where it is.")
+        (.Open, .Shelf) => g.say("Plates, and jars, and a mousetrap that has had a quiet winter. Nothing that would help.")
+        (.Go, .Back) | (.Go, .Room) => g.say("You are home already. The way is out, and up.")
+        (.Go, .Out) | (.Go, .Door) | (.Open, .Door) | (.Open, .None) | (.Go, .Tunnel) | (.Go, .None) => {
+            if o.named == "UPSTAIRS" { g.say("There is nothing up there but a cold bed. You can sleep when she's back."); return true }
+            if !g.pod { g.say("Not empty-handed. Nell needs the thermal pod, and it is still on the table."); return true }
+            g.sound("door")
+            g.card("You buckle on the sword you forged yourself, and climb for half the night, by starlight. Behind you the valley gets smaller, and no warmer.")
+            g.enter(world.MOUTH, 3)
+        }
+        _ => return false
+    }
+    true
+}
+
+// ---- the mouth of the mine ----------------------------------------------------------------------
+
+/// The quick way up, for those who did not read the sign. It does not get there.
+fn Game.ride(mut g: Game) {
+    let again = g.falls > 0
+    g.gold -= FARE
+    g.sound("coins")
+    g.note("-${FARE} gold", "One ride, no refunds")
+    g.say("The box swallows your gold. The cage door rattles shut behind you.")
+    g.pause(2300)
+    g.falls += 1
+    g.by_fall = true
+    g.dead = true
+    g.asked = .None
+    g.out.push(Event { kind: .Film, text: "fall" })
+    g.out.push(Event { kind: .Die })
+    g.say(if again { "The cable snaps in the very same place. It is still ice nearly all the way through, and it is still a long way down." } else { "The cable snaps. It was ice nearly all the way through. The cage comes down a good deal faster than it went up." })
+    g.say("NO REFUNDS IN THE EVENT OF ICE.")
+}
+
+fn Game.mouth(mut g: Game, o: Order) -> bool {
+    if o.verb == Verb.Pay && (o.odd != "" || o.thing != Thing.None && !o.names(.Gold) && !o.names(.Lift) && !o.names(.Fare)) { g.say("There is nobody here to pay but the fare box. The dwarfs are somewhere inside the mountain."); return true }
+    match (o.verb, o.thing) {
+        (.Look, .Lift) => { g.sound("creak"); g.say(if g.falls > 0 { "A cage on a cable, and the cable is ice nearly all the way through. You know how far it goes." } else { "A cage on a cable. It would have you at the wizard's door in five minutes. The tunnel would take you half the night. The cable is white with frost, and it creaks." }) }
+        (.Listen, .Lift) | (.Listen, .None) => { g.sound("creak"); g.say("Wind. And every so often, from high up on the lift cable, a small, sharp tick.") }
+        (.Look, .Marks) | (.Read, .Marks) => { g.earn(P_MARKS); g.walk(BY_CAVE); g.say("Nell's mark: three strokes and an arrow. It points into the tunnel.") }
+        (.Look, .Fare) | (.Read, .Fare) | (.Read, .Lift) | (.Read, .None) => { g.walk(BY_CAGE); g.say("LEDGE. 400 GOLD. NO REFUNDS IN THE EVENT OF ICE.") }
+        (.Go, .Lift) | (.Pay, _) | (.Take, .Lift) | (.Use, .Lift) | (.Use, .Fare) | (.Use, .Gold) | (.Throw, .Gold) | (.Open, .Lift) | (.Go, .Shaft) => {
+            g.walk(BY_CAGE)
+            if o.verb == Verb.Pay || o.names(.Gold) && o.verb != Verb.Look { g.ride(); return true }
+            g.sound("creak")
+            g.ask(.Pay, if g.falls > 0 { "The fare is 400 gold. You know what it buys. Pay it ?" } else { "High above you, the cable creaks. The lift goes straight up to the wizard. The fare is 400 gold. Pay it ?" })
+        }
+        (.Look, .Grate) | (.Look, .Channel) | (.Look, .Water) => {
+            g.walk(BY_GRATE)
+            g.earn(P_CHANNEL)
+            g.say("Under the grate is a stone channel. It was built to carry water out of the mine, and down the valley to the millpond. It is bone dry.")
+        }
+        (.Open, .Grate) | (.Take, .Grate) | (.Go, .Grate) | (.Go, .Channel) => g.say("Bolted down. The channel under it runs downhill, to the millpond.")
+        (.Listen, .Grate) | (.Listen, .Channel) => g.say("Nothing. Not even a drip.")
+        (.Look, .Window) => g.say("Your whole valley, a long way down. Twenty-six roofs, and smoke from five of them. The light at the far end is your own candle. The river runs through the middle, frozen, and the mill wheel is stuck in it.")
+        (.Look, .Ledge) => g.say("Deep snow, and a path trodden through it to the tunnel.")
+        (.Look, .Shaft) => g.say("Steps cut in the snow, a day old. They go down to the village, and that is where they can stay.")
+        (.Look, .Lantern) => g.say("A lamp, in the roof of the cage. Somebody still pays for the oil. You can guess who.")
+        (.Look, .Tunnel) | (.Look, .Timber) => g.say("The service tunnel. It is a long walk, and it will cost you food. There is chalk on the timber.")
+        (.Look, .Falls) | (.Look, .Ice) => g.say("A waterfall that stopped in the middle of what it was saying.")
+        (.Warm, .Falls) | (.Warm, .Ice) => g.say("One pod against a waterfall. The waterfall would win.")
+        (.Look, .Cliff) => g.say("Rock, snow, and somewhere behind it, a furnace that ought to be lit.")
+        (.Go, .Cliff) => g.say("Rock, with ice over it. There are two ways up, and that is neither of them.")
+        (.Knock, _) => g.say("There is no pipe out here. It runs inside, along the tunnel.")
+        (.Go, .Tunnel) | (.Go, .Out) | (.Go, .Marks) | (.Go, .None) => {
+            if o.thing == Thing.None || o.thing == Thing.Out { g.say("Which way? RIDE LIFT costs gold. ENTER TUNNEL costs food."); return true }
+            // stepping out for a look at the sky is not another walk
+            if !g.walked { g.eat("The long walk in"); g.walked = true; g.ate = true }
+            g.sound("steps")
+            g.enter(world.TUNNEL, TUNNEL_START)
+            g.ate = false
+        }
+        (.Go, .Back) | (.Go, .Door) => g.say("There is nothing at home but a cold stove. The way is up.")
+        _ => return false
+    }
+    true
+}
+
+// ---- the tunnel ---------------------------------------------------------------------------------
+
+fn Game.read_plan(mut g: Game) {
+    g.earn(P_PLAN)
+    g.act("plan")
+    g.say("Nell's plan of the drains. When the wizard melts, all his water comes down to a floodgate. Gate open: it runs away to the millpond. Gate shut: it goes down into the lower works. That is where she has drawn herself, and the crew.")
+}
+
+fn Game.tunnel(mut g: Game, o: Order) -> bool {
+    match (o.verb, o.thing) {
+        (.Knock, .Pipe) | (.Knock, .None) => {
+            g.act("knock")
+            g.sound("knock3")
+            g.sound("answer2")
+            g.earn(P_ANSWER)
+            g.say("Three knocks. The answer comes at once, and loud. Nell is close, somewhere below you. Then there are more knocks, from other hands. The crew is with her.")
+        }
+        (.Listen, _) => { g.sound("answer2"); g.say("Knocking, far down the pipe. Patient. In threes.") }
+        (.Look, .Pipe) => g.say("The same pipe that ends in your kitchen. Put a hand on it. It hums.")
+        (.Look, .Desk) => g.say(if g.plan { "An empty crate, and a ring where a cup stood. You have Nell's plan." } else { "A crate, and a drawing on it. You know the handwriting. It is Nell's plan of the drains." })
+        (.Take, .Plan) => { g.plan = true; g.act("take"); g.sound("paper"); g.read_plan() }
+        (.Look, .Ledge) => g.say("Sleepers, gravel, and ice over both. Mind your feet.")
+        (.Read, .None) | (.Read, .Plan) | (.Read, .Desk) | (.Look, .Plan) | (.Take, .Desk) => { g.plan = true; g.sound("paper"); g.read_plan() }
+        (.Look, .Marks) | (.Read, .Marks) => { g.earn(P_MARKS); g.say("Three strokes and an arrow. This way.") }
+        (.Look, .Lantern) | (.Take, .Lantern) | (.Light, .Lantern) => g.say("Still burning. Someone filled it for a long wait.")
+        (.Look, .Tunnel) => g.say("Timbers and lanterns. One end goes out into the snow. The other goes on, under the mountain.")
+        (.Open, .Desk) => g.say("Empty. Somebody has been using it as a table.")
+        (.Look, .Rails) => g.say("Ore carts ran here once. The rails go on under the ice.")
+        (.Look, .Ice) | (.Look, .Cliff) | (.Look, .Timber) => g.say("${if o.thing == Thing.Timber { "Good square timber, and older than you are. The ice has grown over it in sheets." } else { "The seep has frozen to the wall in sheets." }} None of this was here last winter. He is spreading.")
+        (.Go, .Back) | (.Go, .Tunnel) => { if o.thing == Thing.Tunnel { g.onward_gate() } else { g.sound("steps"); g.enter(world.MOUTH, BY_CAVE) } }
+        (.Go, .Out) | (.Go, .None) | (.Go, .Shaft) | (.Go, .Door) | (.Go, .Pipe) | (.Go, .Ledge) | (.Go, .Rails) | (.Go, .Room) => g.onward_gate()
+        _ => return false
+    }
+    true
+}
+fn Game.onward_gate(mut g: Game) { g.sound("steps"); g.enter(world.GATE, GATE_START) }
+
+// ---- the gate -----------------------------------------------------------------------------------
+
+fn Game.gate(mut g: Game, o: Order) -> bool {
+    let sword = o.names(.Sword)
+    // the tool can lead: USE POD ON LATCH, PUT SWORD THROUGH WHEEL
+    if o.names(.Pod) && (o.names(.Latch) || o.names(.Ice) || o.names(.Wheel)) || (o.verb == Verb.Warm && (o.names(.Latch) || o.names(.Ice) || o.names(.Wheel) || o.names(.Gate) || o.thing == Thing.None)) {
+        if sword && o.verb == Verb.Warm && !o.names(.Pod) && !g.thawed { g.say("The sword is as cold as the ice is."); return true }
+        g.warm_latch()
+        return true
+    }
+    if sword && (o.names(.Wheel) || o.names(.Gate)) && o.verb != Verb.Look && !(o.verb == Verb.Take && o.thing == Thing.Sword) {
+        // who says it all in one breath may do it all in one go
+        if (o.verb == Verb.Turn || o.verb == Verb.Open) && g.thawed && !g.open { g.walk(BY_WHEEL); g.wedged = true; g.earn(P_LEVER); g.turn_wheel(true) } else { g.wedge() }
+        return true
+    }
+    if sword && (o.names(.Latch) || o.names(.Ice)) || (o.verb == Verb.Cut || o.verb == Verb.Attack) && (o.names(.Latch) || o.names(.Ice) || o.names(.Wheel)) {
+        if g.thawed { g.say("The latch is free already. It is the wheel that wants turning."); return true }
+        g.sound("clang")
+        g.say("The blade skates off the ice, and slips between two spokes of the wheel. It is a good fit.")
+        return true
+    }
+    match (o.verb, o.thing) {
+        (.Look, .Gate) => { g.earn(P_GATE); g.say(if g.open { "Open, and jammed open. It isn't coming down again." } else { "Three tons of iron, shut across the channel. On the far side, the channel runs out to the millpond. On this side, under the ice, a drain goes down to the lower works." }) }
+        (.Look, .Wheel) => { g.earn(P_GATE); g.say(if g.wedged { "Your sword sticks out through the spokes like a handle. It could not be plainer." } else if g.open { "It has turned as far as it goes." } else { "It raises the gate. The handle has snapped off, and there is nothing left to pull on. The spokes are a hand's breadth apart." }) }
+        (.Look, .Latch) | (.Look, .Ice) => { g.earn(P_GATE); g.say(if g.thawed { "Wet iron. It moves." } else { "It locks the wheel, and it is frozen into a lump of ice as big as your head. This is what miners carry pods for. And you could fill it again: there is steam hissing at the end of the passage." }) }
+        (.Turn, _) | (.Use, .Wheel) | (.Open, .Gate) | (.Open, .Wheel) | (.Open, .None) | (.Hold, .Wheel) | (.Take, .Wheel) | (.Open, .Latch) => g.turn_wheel(false)
+        (.Close, .Gate) | (.Close, .Wheel) | (.Close, .None) => g.say(if g.open { "It is jammed open. Good." } else { "It is shut already." })
+        (.Attack, .Gate) | (.Cut, .Gate) => g.say("Three tons of iron. You would come off worse.")
+        (.Take, .Sword) => { g.wedged = false; g.act("unwedge"); g.say("You pull the sword free.") }
+        (.Look, .Channel) | (.Look, .Water) => g.say("Ice, heaped up against the gate. The channel comes down from the wizard's cavern, and goes on to the millpond.")
+        (.Look, .Pipe) => g.say("The same pipe. It comes from the furnace, and it goes on down to where Nell is.")
+        (.Look, .Cliff) | (.Look, .Timber) => g.say("Ice, over rock. The seep comes through everywhere.")
+        (.Look, .Tunnel) => g.say("The way you came. There is a lantern round the corner.")
+        (.Look, .Ledge) => g.say("Iron plates, and a rail to hold on to.")
+        (.Look, .Marks) | (.Read, .Marks) => { g.earn(P_MARKS); g.say("Nell's mark: three strokes and an arrow. This one points at the wheel.") }
+        (.Knock, .Pipe) | (.Knock, .None) => { g.act("knock"); g.sound("knock3"); g.sound("answer2"); g.earn(P_ANSWER); if g.open { g.sound("many") } ; g.say(if g.open { "Three knocks come back. Then somebody down there bangs out a little tune." } else { "Three knocks. Three back. Right under your feet." }) }
+        (.Listen, _) => { g.sound("answer2"); g.say("Three knocks, somewhere below. The lower works are under this floor.") }
+        (.Look, .Lantern) => g.say("Burning low.")
+        (.Look, .Rail) | (.Go, .Rail) => g.say("Cold enough to keep your skin.")
+        (.Go, .Gate) | (.Go, .Channel) => g.say(if g.open { "It goes to the millpond. The wizard is the other way." } else { "Not through three tons of iron." })
+        (.Go, .Back) | (.Go, .Tunnel) => { g.unwedge(); g.sound("steps"); g.enter(world.TUNNEL, TUNNEL_END) }
+        (.Go, .Out) | (.Go, .None) | (.Go, .Shaft) | (.Go, .Door) | (.Go, .Pipe) | (.Go, .Ledge) | (.Go, .Room) => { g.unwedge(); g.sound("steps"); g.enter(world.FURNACE, FURNACE_START) }
+        _ => return false
+    }
+    true
+}
+
+fn Game.unwedge(mut g: Game) { if g.wedged { g.wedged = false; g.say("You take the sword with you.") } }
+
+fn Game.warm_latch(mut g: Game) {
+    g.walk(BY_WHEEL)
+    if g.thawed { g.say("The latch is already free."); return }
+    g.thawed = true
+    g.warm = false
+    g.act("thaw")
+    g.sound("thaw")
+    g.earn(P_LATCH)
+    g.say("You open the pod against the ice. The ice cracks, and the latch swings free. The pod goes dark. You will have to fill it again before you meet the wizard.")
+}
+
+fn Game.wedge(mut g: Game) {
+    g.walk(BY_WHEEL)
+    if g.open { g.say("The gate is open. It is staying open."); return }
+    if g.wedged { g.say("It is there already. Turn it."); return }
+    if !g.thawed { g.say("The sword slides between the spokes as if it were made for it. But the latch is still frozen, and you would break the sword before you broke that. You take it out again."); return }
+    g.wedged = true
+    g.act("wedge")
+    g.sound("clang")
+    g.earn(P_LEVER)
+    g.say("You slide the sword between the spokes until the guard catches. It makes a good long handle.")
+}
+
+/// `quick` is when he put the sword in and turned the wheel all in one go.
+fn Game.turn_wheel(mut g: Game, quick: bool) {
+    g.walk(BY_WHEEL)
+    if g.open { g.say("It has turned as far as it goes. The gate is open."); return }
+    if !g.thawed { g.say("It won't budge. The latch is a lump of ice."); return }
+    if !g.wedged { g.tried = true; g.say("The latch is free, but your hands slip on the rim. It needs a handle."); return }
+    g.open = true
+    g.wedged = false
+    g.act("gate")
+    g.sound("gate")
+    g.earn(P_OPEN)
+    g.say("You lean on the sword. The wheel groans, gives, and turns. Three tons of iron go up into the dark, and stay there. ${if quick { "Your first sword turns out to be an excellent crowbar." } else { "You take back your sword." }}")
+}
+
+// ---- the furnace --------------------------------------------------------------------------------
+
+fn Game.furnace(mut g: Game, o: Order) -> bool {
+    if o.names(.Hatch) && (o.names(.Pod) || o.verb == Verb.Warm) && o.verb != Verb.Look { g.say(if g.warm { "Even through the brass, the heat melts a little hollow in the ice. It freezes over at once. As long as he is up there, so is the ice. You keep the pod sealed." } else { "The pod is dark." }); return true }
+    if o.names(.Chute) && o.names(.Pod) && o.verb != Verb.Look { g.say("Not the pod. It is meant for the wizard."); return true }
+    if o.names(.Pod) && o.verb != Verb.Look || o.verb == Verb.Warm || o.verb == Verb.Hold {
+        if o.names(.Furnace) || o.names(.Coal) { g.kindle(); return true }
+        g.refill()
+        return true
+    }
+    // dinner for the lower works, however he puts it
+    let meal = o.names(.Food) || o.names(.Bread)
+    // and nothing else of his is any use to them
+    let other = o.names(.Sword) || o.names(.Gold) || o.names(.Plan) || o.names(.Letter) || o.names(.Coal) || o.named == "HATCH"
+    if meal && (o.verb == Verb.Use || o.verb == Verb.Throw || o.verb == Verb.Drop || o.verb == Verb.Open || o.verb == Verb.Take && o.names(.Chute)) || !other && (o.verb == Verb.Use && (o.names(.Chute) || o.names(.Nell) || o.names(.Hatch)) || o.verb == Verb.Throw && o.names(.Chute)) { g.feed(); return true }
+    match (o.verb, o.thing) {
+        (.Look, .Chute) | (.Read, .Chute) => { g.walk(BY_CHUTE); g.say(if g.fed { "An iron flap with a brass plate on it: DINNERS. From a long way down comes the sound of people eating." } else { "An iron flap with a brass plate on it: DINNERS. It goes down to the lower works. It is wide enough for a loaf, and no wider." }) }
+        (.Open, .Chute) | (.Knock, .Chute) | (.Listen, .Chute) => { g.walk(BY_CHUTE); g.act("flap"); g.sound("flap"); g.say(if g.fed { "Somebody is asking if there is any more." } else { "The flap is stiff, but it opens. A long way down, somebody is talking about soup." }) }
+        (.Go, .Chute) => g.say("You would not fit. A loaf would.")
+        (.Close, .Chute) => g.say("It closes by itself.")
+        (.Look, .Furnace) | (.Look, .Stove) => { g.earn(P_FURNACE); g.say("Every brick is sound. Nell and the crew did this. It is laid with coal, and all it wants is a spark. Over it there is a crack in the roof, with a thin blue light in it. That is the wizard's floor.") }
+        (.Look, .Gauge) => g.say("Two gauges, both on nothing. Then, for a moment, one needle twitches.")
+        (.Look, .Plate) | (.Read, .None) | (.Read, .Plate) | (.Read, .Furnace) => g.say("VALLEY HEATING Co. WARMTH TO EVERY HEARTH. DRAINAGE INSPECTION OVERDUE.")
+        (.Look, .Crack) | (.Look, .Pipe) => { g.walk(BY_CRACK); g.say("This steam does not come from the furnace. It comes from under the mountain, where there is a fire that nobody lit. It is too little to warm a valley. It is enough to fill a pod${if g.warm { ", if yours were empty." } else { "." }}") }
+        (.Take, .Crack) | (.Use, .Crack) | (.Take, .Pipe) => g.refill()
+        (.Light, _) => g.kindle()
+        (.Look, .Hatch) | (.Look, .Latch) => g.say("The way down to the lower works. The last time the crew lit the furnace, he sealed it behind them with a foot of ice.")
+        (.Knock, .Hatch) | (.Knock, .None) | (.Knock, .Pipe) | (.Listen, .Hatch) => {
+            g.act("knock")
+            g.sound("knock3")
+            g.sound("many")
+            g.earn(P_HATCH)
+            g.walk(BY_HATCH)
+            g.say("Three knocks. Then three from below, and three more, and then a great many, all at once. Nell and the whole crew are alive down there. ${if g.fed { "They sound better for a meal." } else { "They have had nothing to eat for nine days." }}")
+        }
+        (.Open, .Hatch) | (.Cut, .Hatch) | (.Attack, .Hatch) => g.say("A foot of ice. It would take a week with the sword.")
+        (.Listen, .Crack) | (.Listen, .Pipe) | (.Listen, .None) => { g.sound("pipe"); g.say("A thin hiss from the crack. Under it, a long way down, knocking.") }
+        (.Take, .Coal) | (.Use, .Coal) => g.say("Coal is no use to you without a fire to put it in.")
+        (.Look, .Lantern) => g.say("There is none. He blows them out. What light there is comes from the stairs, and the crack.")
+        (.Look, .Ledge) => g.say("Trodden snow. A lot of boots have been round this furnace.")
+        (.Look, .Coal) => g.say("A cart of good coal. Your master would weep. It only wants a spark, and to be left alone.")
+        (.Look, .Shaft) => g.say("Steps cut in ice, going up toward a blue light. Somebody up there is humming.")
+        (.Look, .Ice) | (.Look, .Cliff) => g.say("It is thickest around the pipes. He wanted to be sure of them.")
+        (.Go, .Shaft) | (.Go, .Out) | (.Go, .Door) | (.Go, .Wizard) | (.Go, .None) => { g.sound("steps"); g.enter(world.CAVERN, DOOR) }
+        (.Go, .Back) | (.Go, .Gate) | (.Go, .Wheel) | (.Go, .Tunnel) => { g.sound("steps"); g.enter(world.GATE, WALKWAY) }
+        (.Go, .Hatch) => g.say("Sealed, with a foot of ice.")
+        _ => return false
+    }
+    true
+}
+
+/// One of his meals, down the chute.
+fn Game.feed(mut g: Game) {
+    g.walk(BY_CHUTE)
+    if g.fed { g.say("You have one meal left, and that is for the walk home. They would tell you the same."); return }
+    g.fed = true
+    g.act("feed")
+    g.sound("flap")
+    g.eat("Dinner for the crew")
+    g.say("You post one of your meals down the chute. It rattles for a long time.")
+    g.pause(1500)
+    g.sound("many")
+    g.earn(P_FED)
+    g.say("Then there is knocking, very fast, and from a lot of hands. It isn't a signal. It is what people do when there is bread.")
+}
+
+fn Game.kindle(mut g: Game) {
+    g.say(if g.warm { "You could light it now. He would drip, and come down, and blow it out, as he has every other time. Better to keep the pod for him." } else { "The pod is dark. There is nothing to light it with." })
+}
+
+fn Game.refill(mut g: Game) {
+    g.walk(BY_CRACK)
+    if g.warm { g.say("The pod is already full. It only holds one charge."); return }
+    g.warm = true
+    g.refilled = true
+    g.act("refill")
+    g.sound("refill")
+    g.earn(P_REFILL)
+    g.say("You hold the pod to the crack. The glass turns pink, and then bright, and then you have to change hands. The pod is full again.")
+}
+
+// ---- the cavern ---------------------------------------------------------------------------------
+
+fn Game.cavern(mut g: Game, o: Order) -> bool {
+    let pod = o.names(.Pod)
+    let him = o.names(.Wizard) || o.names(.Scepter) || o.names(.Eyes) || o.names(.Beard) || o.names(.Hat)
+    let steel = o.names(.Sword)
+    // going at him, with one thing or the other
+    let ice = o.names(.Pillar) || o.names(.Ice) || o.names(.Ridge) || o.names(.Dwarfs)
+    if (o.verb == Verb.Attack || o.verb == Verb.Cut || steel && (o.verb == Verb.Use || o.verb == Verb.Hold)) && !ice && (him || steel || pod || o.thing == Thing.None && o.odd == "") { g.fight(steel, pod); return true }
+    // the pod is for him, whatever else it might do
+    if pod && !him && o.verb != Verb.Look && (o.names(.Crack) || o.names(.Furnace) || o.names(.Coal)) { g.say(if g.warm { "It would drop right through and light the furnace. And he would drip, and go down, and blow it out. Him first." } else { "The pod is dark. There is nothing in it to light a furnace with." }); return true }
+    if pod && !him && o.verb != Verb.Look && o.verb != Verb.Throw && (o.names(.Pipe) || o.names(.Hatch) || o.verb == Verb.Hold && o.other == Thing.None || o.verb == Verb.Warm && o.words <= 2) { g.say(if g.warm { "The pod is full, and it only holds one charge. Keep it for him." } else { "There is no steam up here. The cracked pipe is down by the furnace." }); return true }
+    if o.verb == Verb.Use && him && !pod && !o.names(.Sword) { g.say(if o.names(.Gold) || o.names(.Food) || o.names(.Bread) { "You hold it out. He has no use for it. All he wants is for you to stop being warm." } else { "You would have to reach him first. He is not going to hold still for you." }); return true }
+    if (o.verb == Verb.Attack || o.verb == Verb.Cut) && !him && (o.names(.Pillar) || o.names(.Ice)) { g.sound("clang"); g.say("You take a chip out of the ice. It freezes back where it was. He does not even look down."); return true }
+    // nothing leaves his hand but what was named, or the pod if nothing was
+    let it = thing_of(o.named) == Thing.It
+    let there = him || o.names(.Pillar) || o.names(.Ice)
+    let bare = o.thing == Thing.None || it || him && (o.other == Thing.None || o.other == o.thing) || o.named == "FIRE"
+    if o.verb == Verb.Throw && (pod || steel || bare) || o.verb == Verb.Warm && (pod || there) || (pod || it && there) && (o.verb == Verb.Use || o.verb == Verb.Hold || o.verb == Verb.Attack) {
+        if o.verb == Verb.Throw && steel { g.say("You would miss, and then you would have no sword."); return true }
+        if o.verb == Verb.Warm && steel { g.say("You can't melt anything with a sword. You need something hot."); return true }
+        if o.verb == Verb.Throw && !pod && o.thing == Thing.None { g.ask(.Throw, "Throw what ?"); return true }
+        if o.verb == Verb.Warm && !pod { g.ask(.Warm, if o.names(.Pillar) || o.names(.Ice) { "What do you want to melt it with ?" } else { "What do you want to melt him with ?" }); return true }
+        g.cast_pod()
+        return true
+    }
+    match (o.verb, o.thing) {
+        (.Look, .Wizard) => g.say(if g.stand == FACE { "He floats over the pillar in a robe full of eyes. The real ones are small and tired. Up close, he is ice all the way through. There is a drip on the end of his nose. He looks very cold." } else { "An old man in a robe full of eyes, hanging in the air, with a beard like an icicle. Every eye on the robe is looking at you." })
+        (.Look, .Eyes) => g.say("Embroidered. They follow you anyway.")
+        (.Look, .Beard) => g.say("Long, white, and frozen stiff. It clicks when he turns his head.")
+        (.Look, .Hat) => g.say("Tall, and blue, with a moon on it. It is the only cheerful thing about him.")
+        (.Take, .Scepter) | (.Take, .Hat) | (.Take, .Beard) => g.say("You would have to reach it first. He is not going to hold still for you.")
+        (.Look, .Scepter) => g.say("It pulses three times before it fires, a little brighter each time. After that it goes dark for a while.")
+        (.Look, .Pillar) | (.Look, .Ice) => { g.earn(P_PILLAR); g.say("Clear ice, with water moving inside it. It goes right down to the stone floor, and it is part of him. When he melts, so will all of this. ${if g.open { "You have opened the gate for it." } else { "That is a great deal of water." }}") }
+        (.Go, .Crack) => g.say("You would not fit. The pod would.")
+        (.Look, .Crack) if o.odd == "JUMP" => g.say("You would not fit. The pod would.")
+        (.Look, .Crack) | (.Open, .Crack) => { g.say("A crack in the floor, at the foot of the pillar, wide enough to lose a boot in. You can see right down it. There is a brick roof under there, and a cart of coal. It is the old furnace.") }
+        (.Look, .Latch) if o.named == "BOLT" => g.say("You try not to be looking at it when it comes.")
+        (.Open, .Door) | (.Close, .Door) => g.say("It is only an arch, cut in the ice. There is nothing to open.")
+        (.Look, .Dwarfs) => g.say("Six of the mine guard, where they fell. They were going toward him, not away. They had steel. It did not help them.")
+        (.Take, .Dwarfs) => g.say("Let them lie.")
+        (.Shift, _) => g.say("They don't wake.")
+        (.Listen, _) | (.Knock, .Pipe) | (.Look, .Pipe) | (.Knock, .None) => {
+            g.earn(P_PIPES)
+            g.sound("answer2")
+            g.say("There is a pipe in the wall behind the ridge. Three knocks. Nell is right under your feet.")
+        }
+        (.Hide, _) | (.Go, .Ridge) | (.Use, .Ridge) => { if g.stand == COVER { g.say("You are as small as you can get.") } else { g.walk(COVER); g.sound("steps"); g.say("You duck behind the ridge. Through the ice you can still see the pink of his scepter.") } }
+        (.Look, .Ridge) => g.say("A spike of old ice, taller than you, as thick as a door.")
+        (.Look, .Door) | (.Look, .Shaft) => g.say("The way you came in. Stairs go down from the landing to the furnace, and the gate.")
+        (.Look, .Ledge) => g.say("Packed snow. Bootprints going down. None coming back.")
+        (.Talk, _) => g.say("\"EVERY WINTER,\" says the wizard, \"YOU LIGHT THAT FURNACE. AND EVERY WINTER I DRIP. THIS WINTER I CAME DOWNSTAIRS.\" The words hang in the air as frost.")
+        (.Go, .Wizard) | (.Go, .Pillar) | (.Go, .Ledge) | (.Go, .Out) | (.Go, .Dwarfs) | (.Go, .None) => {
+            if g.stand == FACE { g.say("Any closer and you would be under him."); return true }
+            let next = if g.stand == DOOR && (o.thing == Thing.Ledge || o.thing == Thing.Out || o.thing == Thing.None) { MID } else { FACE }
+            g.walk(next)
+            g.sound("steps")
+            g.say(if next == MID { "You start down the path. His head turns." } else { "You walk down to the foot of the pillar and draw your sword, because it seems polite. The pod is ${if g.warm { "warm" } else { "cold" }} in your other hand. He looks down." })
+        }
+        (.Go, .Door) | (.Go, .Back) => {
+            if g.stand != DOOR { g.walk(DOOR); g.sound("steps"); g.say("You back up to the doorway. He lets you."); return true }
+            g.sound("steps")
+            g.enter(world.FURNACE, BY_FURNACE)
+        }
+        (.Go, .Shaft) => if o.named == "UP" { g.say("You have climbed all the stairs there are. The way on is the path, down to the wizard. GO BACK takes you down to the furnace.") } else { g.sound("steps"); g.enter(world.FURNACE, BY_FURNACE) }
+        (.Go, .Furnace) => { g.sound("steps"); g.enter(world.FURNACE, BY_FURNACE) }
+        (.Go, .Gate) | (.Go, .Wheel) => { g.sound("steps"); g.enter(world.GATE, WALKWAY) }
+        (.Go, .Lift) => g.say("It is a long way down at the bottom of its cable. It can stay there.")
+        (.Look, .Lift) => g.say("It would stop at the ledge outside, if it ever got this far. You can hear the cable ticking from here.")
+        _ => return false
+    }
+    true
+}
+
+/// Going at the wizard. He has a sword and a pod, and only one of them is any use against ice: that is for him to work out.
+fn Game.fight(mut g: Game, steel: bool, pod: bool) {
+    if pod { g.cast_pod(); return }
+    if g.stand == DOOR || g.stand == MID { g.say("Too far. You will have to get closer."); return }
+    if g.stand == COVER { g.say("Not from behind here. You will have to step out and face him."); return }
+    if !steel { g.ask(.Attack, "What do you want to fight him with ?"); return }
+    let again = g.struck
+    g.struck = true
+    g.by_steel = true
+    g.by_fall = false
+    g.dead = true
+    g.deaths += 1
+    g.asked = .None
+    // he has no need of the scepter for this
+    g.duel = Duel { phase: .Watch, rounds: g.duel.rounds }
+    g.act("strike")
+    g.say(if again { "You jump, and swing again, harder. The blade rings, and sticks, exactly where it did before." } else { "You jump, and swing with all you have. The blade rings like a bell, and sticks. He is ice all the way through." })
+    g.pause(BLOW)
+    g.sound("clang")
+    g.pause(CHILL)
+    g.sound("freeze")
+    g.out.push(Event { kind: .Die })
+    g.say("${if again { "\"STILL COLD,\" says the wizard." } else { "\"COLD STEEL,\" says the wizard, \"IS STILL COLD.\"" }} He breathes out. Frost runs down the blade, into your hands, and into the rest of you.")
+    g.say("With luck, you will thaw in several million years.")
+}
+
+fn Game.cast_pod(mut g: Game) {
+    if !g.warm { g.say("The pod is dark. You used it on the latch. There is still steam in the cracked pipe, down at the furnace."); return }
+    if g.stand == DOOR || g.stand == MID { g.say("Too far. You would only be throwing it away. Get closer."); return }
+    if g.stand == COVER { g.say("Not from behind here. You would hit the ridge. You will have to step out and face him."); return }
+    g.warm = false
+    g.pod = false
+    g.won = true
+    g.duel = Duel {}
+    g.sound("throw")
+    g.act("throw")
+    g.earn(P_THROW)
+    g.out.push(Event { kind: .Film, text: "throw" })
+    g.act("melted")
+    g.say("The brass splits, and all the fire in it comes out at once. The wizard is gone. There is only meltwater, running down the pillar. What is left of the pod drops through the crack in the floor, still spilling flame. A moment later there is a thump you can feel in your boots. The furnace is lit, and there is nobody to blow it out.")
+    if g.open {
+        g.earn(P_DRY)
+        g.say("Under your feet there are three knocks. Then, the scrape of a hatch opening.")
+    } else {
+        g.say("Far below, the water crashes against iron. Somebody knocks on the pipe, fast. Then there is only the sound of water.")
+    }
+}
+
+/// The cavern, once he has gone out of it.
+fn Game.after(mut g: Game, o: Order) {
+    let down = o.names(.Furnace) || o.names(.Hatch) || o.names(.Gate) || o.names(.Wheel) || o.names(.Tunnel)
+    if o.verb == Verb.Go && down { g.say("The stairs are a waterfall now. Nobody is getting down that way. But there is the ledge outside, with a whole mountainside of snow under it, and that is the way home."); return }
+    // looking at the way home is not the same as taking it
+    if o.verb == Verb.Go && !o.names(.Crack) || o.names(.Door) && o.verb != Verb.Look && o.verb != Verb.Listen || o.names(.Lift) && (o.verb == Verb.Use || o.verb == Verb.Take) {
+        g.sound("steps")
+        g.eat("The walk home")
+        g.card("The stairs are a waterfall now, so you go out on the ledge, sit down in the snow, and slide. The rest is a day's walk, and you eat on the way. By dark there is steam rising from every chimney in the valley.${if g.open { "" } else { " All the way, you listen for knocking." }}")
+        g.enter_after(world.KITCHEN, 1, if g.open { "water" } else { "" })
+        return
+    }
+    g.say(match o.thing {
+        .Wizard | .Eyes | .Beard | .Hat | .Scepter => "There is nothing left of him but water. It turns out that is all he was."
+        .Pillar | .Ice | .Water => if g.open { "It is coming down in sheets, and running away to the gate${if g.plan || g.has(P_LETTER) { ". Nell was right about where it would go." } else { ", and out to the millpond." }}" } else { "It is coming down in sheets, and running away under the floor." }
+        .Dwarfs => "The frost is running off their mail. They got here first. You will see to it that people know."
+        .Pod => "It is at the bottom of the crack, doing what it was made for."
+        .Crack => "There is firelight at the bottom of it. The furnace is lit, and the draught coming up is warm."
+        .Pipe => if g.open { "Knocking. A great deal of it, and none of it in threes. They sound pleased." } else if o.verb == Verb.Knock { "You knock three times. Water." } else { "You put your ear to it. Water." }
+        .Furnace => "You can't see it from up here, but you can hear it, roaring. There is nobody to blow it out."
+        .Hatch | .Nell => if g.open { "You can hear them, somewhere below, and they are not waiting for you. They know the way home." } else { "It is a long way below you, and all you can hear from there is water." }
+        .Gate | .Wheel => if g.open { "It is a long way below you, and it is open. You can hear the water going through." } else { "It is a long way below you, and it is shut." }
+        .Door | .Shaft => "The stairs are a waterfall now. But there is the ledge outside, and a whole mountainside of snow under it."
+        .Lift => "The cable has thawed, and let go of the cage. It is just as well that there is all that snow to slide down."
+        _ => if o.verb == Verb.Listen { "Water, everywhere, and under it the furnace, roaring." } else { "It is over. You can go home." }
+    })
+}
+
+// ---- home again ---------------------------------------------------------------------------------
+
+fn Game.home(mut g: Game, o: Order) {
+    if g.open {
+        if !g.called {
+            // before he can reach for the pipe
+            if o.verb == Verb.Look && o.thing != Thing.Pipe && o.thing != Thing.None {
+                g.say(match o.thing { .Window => "Steam from all twenty-six roofs. Past them, black against the snow, the mill wheel is going round. You can hear it creak from here.", .Stove => "Glowing. You can feel it from the door.", .Kettle => "It will want filling. There may be a crowd.", _ => "It looks better warm. Everything does." })
+                return
+            }
+            g.called = true
+            g.sound("door3")
+            g.act("knocked")
+            g.say("${if o.names(.Pipe) || o.verb == Verb.Knock || o.verb == Verb.Listen { "You reach for the pipe. Before you can touch it," } else { "Before you have taken a step," }} there are three knocks. They are not coming from the pipe. They are coming from the front door.")
+            return
+        }
+        if o.names(.Door) && o.verb != Verb.Look && o.verb != Verb.Listen || o.verb == Verb.Open || o.verb == Verb.Go || o.verb == Verb.Knock {
+            g.finish("door")
+            return
+        }
+        g.say("Three knocks at the front door. You could stand here all night, or you could open it.")
+        return
+    }
+    if o.verb == Verb.Knock || o.verb == Verb.Listen || o.names(.Pipe) && o.verb != Verb.Look {
+        g.act("knock")
+        g.sound("knock3")
+        g.say("You knock three times. You wait. You knock three times. Nell does not answer.")
+        g.pause(5200)
+        g.finish("kettle")
+        return
+    }
+    g.say(match o.thing {
+        .Window => "Steam from all twenty-six roofs. Down by the river, the mill wheel stands still."
+        .Stove => "Glowing. It doesn't seem to reach you."
+        .Kettle => "Two cups are out. It hasn't boiled yet."
+        .Pipe => "It is hot to the touch. It ought to be a happy sound, a pipe with heat in it. You could knock."
+        .Door => "Nobody is coming up the path."
+        _ => "It is warm. You keep looking at the pipe."
+    })
+}
+
+fn Game.finish(mut g: Game, film: str) {
+    g.over = true
+    g.out.push(Event { kind: .Film, text: film.clone() })
+    g.say(if g.open { "It is Nell, and behind her the whole crew, stamping the snow off their boots. ${if g.fed { "One of them still has crumbs of your bread in his beard. " } else { "" }}${if g.luck { "She taps the crooked horseshoe by the door. \"Told you it worked,\" she says. \"Is" } else if g.plan { "\"You read my plan,\" she says. \"Is" } else { "\"You found the gate,\" she says. \"I left you a plan, you know. Is" }} there tea?\"" } else { "You sit up a while longer, in case.${if g.fed { "" } else { " There is one meal left in your pack." }}" })
+}
+
+/// The last page: how it came out, and what can be done about it.
+pub struct Ending { pub good: bool, pub line: str, pub tally: str, pub found: str, pub missed: str, pub again: str }
+fn times(n: u64) -> str { match n { 1 => "once", 2 => "twice", _ => "$n times" } }
+pub fn Game.ending(g: Game) -> Ending {
+    let fate = if g.deaths == 0 && g.falls == 0 { "never frozen, never dropped" } else if g.falls == 0 { "frozen ${times(g.deaths)}" } else if g.deaths == 0 { "dropped ${times(g.falls)}" } else { "frozen ${times(g.deaths)}, dropped ${times(g.falls)}" }
+    // where to look next time, but not for what
+    let rest: Vec<str> = []
+    for r in 0..6u64 { let k = g.left(r); if k > 0 { rest.push("$k ${WHERE[r]}") } }
+    Ending {
+        good: g.open
+        line: if g.open { "You brought the heat back, and you brought them home." } else { "You brought the heat back. Nell's cup is still on the table." }
+        tally: "${g.score} points of ${TOTAL}"
+        found: "${g.found()} of ${POINTS.len()} discoveries, ${fate}"
+        missed: if rest.len() == 0 { "There was nothing left to find." } else { "Still to find: ${std.text.join(rest, ", ")}" }
+        again: if g.open { "back to the title" } else { "try again from the mine" }
+    }
+}
+
+// ---- pointing instead of typing -----------------------------------------------------------------
+
+/// Something in the room that can be pointed at: where it is, what it is called, what doing the obvious means.
+pub struct Target { pub at: world.P3, pub name: str, pub doing: str, pub look: str, pub wide: f32 }
+
+fn spot(x: f32, y: f32, z: f32, wide: f32, name: str, doing: str, look: str) -> Target {
+    Target { at: world.p3(x, y, z), wide, name: name.clone(), doing: doing.clone(), look: look.clone() }
+}
+
+pub fn Game.targets(g: Game) -> Vec<Target> {
+    let v: Vec<Target> = []
+    if g.dead || g.over { return v }
+    match g.room {
+        world.KITCHEN => {
+            v.push(spot(world.PIPE_X, 1.42, -5.35, 0.45, "pipe", if g.won && g.open && !g.called { "reach for the pipe" } else { "knock on pipe" }, "look at pipe"))
+            if !g.pod && !g.won { v.push(spot(-0.78, 0.86, -3.75, 0.30, "thermal pod", "take pod", "look at pod")) }
+            if !g.won { v.push(spot(-1.04, 0.80, -3.90, 0.22, "letter", "read letter", "read letter")) }
+            v.push(spot(-1.07, 1.56, -5.6, 0.62, "window", "look at window", "look at window"))
+            v.push(spot(-2.57, 1.32, -5.6, 0.66, "door", if g.won { "open door" } else { "go out" }, "look at door"))
+            v.push(spot(1.44, 1.05, -4.86, 0.28, "kettle", "look at kettle", "look at kettle"))
+            v.push(spot(1.72, 0.50, -4.6, 0.50, "stove", "look at stove", "look at stove"))
+        }
+        world.MOUTH => {
+            v.push(spot(world.GRATE.x, 0.0, world.GRATE.z, 0.9, "grate", "look at grate", "look at grate"))
+            v.push(spot(world.LIFT.x, 1.2, world.LIFT.z, 0.85, "lift", if g.falls > 0 { "look at lift" } else { "ride lift" }, "look at lift"))
+            v.push(spot(world.LIFT.x - 1.02, 1.18, world.LIFT.z + 0.95, 0.30, "fare box", "pay fare", "look at fare box"))
+            v.push(spot(world.CAVE_X, 1.1, -9.6, 1.0, "service tunnel", "enter tunnel", "look at tunnel"))
+            v.push(spot(world.CAVE_X + 1.08, 1.45, -8.79, 0.30, "chalk", "look at marks", "look at marks"))
+            v.push(spot(1.5, 2.6, -9.8, 0.9, "icefall", "look at falls", "look at falls"))
+            v.push(spot(3.45, 0.85, 4.60, 0.20, "trail post", "look at post", "look at post"))
+            v.push(spot(1.9, 0.0, 14.5, 1.5, "your village", "look at village", "look at village"))
+        }
+        world.TUNNEL => {
+            v.push(spot(world.tunnel_x(-5.6) - 1.03, 1.52, -5.6, 0.55, "pipe", "knock on pipe", "look at pipe"))
+            v.push(spot(world.tunnel_x(-5.75) + 0.74, 0.66, -5.70, 0.40, if g.plan { "crate" } else { "Nell's plan" }, if g.plan { "look at desk" } else { "take plan" }, "look at desk"))
+            v.push(spot(world.tunnel_x(-6.85) + 0.35, 1.78, -6.85, 0.25, "lantern", "look at lantern", "look at lantern"))
+            v.push(spot(world.tunnel_x(-13.0), 1.3, -13.0, 1.3, "on to the floodgate", "go on", "look at tunnel ahead"))
+            v.push(spot(0.0, 1.4, 3.2, 1.4, "back outside", "go back", "look at tunnel behind"))
+        }
+        world.GATE => {
+            v.push(spot(world.WHEEL.x + 0.24, world.WHEEL.y + 0.14, world.WHEEL.z, if g.thawed { 0.22 } else { 0.31 }, if g.thawed { "latch" } else { "frozen latch" }, if !g.thawed { "warm latch with pod" } else { "look at latch" }, "look at latch"))
+            v.push(spot(world.WHEEL.x - 0.10, world.WHEEL.y - 0.05, world.WHEEL.z, 0.42, "wheel", if g.thawed && !g.wedged && !g.open && g.tried { "put sword through wheel" } else if g.open { "look at wheel" } else { "turn wheel" }, "look at wheel"))
+            v.push(spot(world.GATE_X, 1.2, world.GATE_Z, 1.2, "floodgate", "look at gate", "look at gate"))
+            v.push(spot(world.WHEEL.x, 0.62, world.WHEEL.z - 0.24, 0.24, "chalk", "look at marks", "look at marks"))
+            v.push(spot(3.15, 1.25, -9.4, 0.9, "on to the furnace", "go on", "look at passage"))
+            v.push(spot(1.5, 1.4, 3.2, 1.4, "back to the tunnel", "go back", "look at tunnel"))
+        }
+        world.FURNACE => {
+            v.push(spot(world.CRACK.x, world.CRACK.y, world.CRACK.z, 0.42, "cracked pipe", if g.warm { "look at crack" } else { "hold pod to crack" }, "look at crack"))
+            v.push(spot(world.FURNACE_AT.x, 1.1, world.FURNACE_AT.z + 0.9, 0.95, "furnace", "look at furnace", "look at furnace"))
+            v.push(spot(world.FURNACE_AT.x, 2.12, world.FURNACE_AT.z + 0.9, 0.34, "maker's plate", "read plate", "read plate"))
+            v.push(spot(world.FURNACE_AT.x + 1.22, 1.72, world.FURNACE_AT.z + 0.9, 0.22, "gauge", "look at gauge", "look at gauge"))
+            v.push(spot(-4.5, 1.18, -5.9, 0.95, "sealed hatch", "knock on hatch", "look at hatch"))
+            v.push(spot(world.CHUTE.x - 0.15, world.CHUTE.y, world.CHUTE.z, 0.34, "dinner chute", if g.fed { "look at chute" } else { "send food down" }, "look at chute"))
+            v.push(spot(-3.1, 1.2, -9.8, 0.85, "stairs to the wizard", "climb stairs", "look at stairs"))
+            v.push(spot(-2.75, 0.7, -3.9, 0.5, "coal cart", "look at coal", "look at coal"))
+            v.push(spot(0.1, 1.4, 3.2, 1.4, "back to the floodgate", "go back", "look at passage"))
+        }
+        _ => if g.won {
+            v.push(spot(world.CLEFT.x, world.CLEFT.y, world.CLEFT.z, 0.42, "crack in the floor", "look at crack", "look at crack"))
+            v.push(spot(world.PILLAR.x, 0.9, world.PILLAR.z, 1.1, "what is left of him", "look at pillar", "look at pillar"))
+            v.push(spot(1.35, 0.35, -8.9, 0.6, "fallen dwarf", "look at dwarfs", "look at dwarfs"))
+            v.push(spot(8.6, 3.9, -16.8, 1.6, "the way home", "go home", "look at door"))
+        } else {
+            if g.stand != FACE && g.stand != DOOR { v.push(spot(1.4, 1.35, -8.9, 0.8, "closer", "go to wizard", "look at ledge")) }
+            if g.stand == DOOR { v.push(spot(5.2, 1.7, -13.4, 0.9, "down the path", "go on", "look at ledge")) }
+            if g.stand != COVER { v.push(spot(1.5, 1.7, -11.7, 0.7, "ice ridge", "hide behind ridge", "look at ridge")) }
+            // from behind the ice there is nothing of him to look at
+            if !(g.brisk && g.stand == COVER) { v.push(spot(-1.77, 2.35, -7.2, 0.95, "wizard", if g.stand == FACE { "fight wizard" } else { "look at wizard" }, "look at wizard")) }
+            if g.brisk && g.stand == COVER { v.push(spot(1.5, 1.7, -11.7, 1.0, "ice ridge", "look at ridge", "look at ridge")) } else { v.push(spot(world.PILLAR.x, 0.3, world.PILLAR.z, 1.0, "ice pillar", "look at pillar", "look at pillar")) }
+            if g.stand == FACE { v.push(spot(world.CLEFT.x, world.CLEFT.y, world.CLEFT.z, 0.42, "crack in the floor", "look at crack", "look at crack")) }
+            if g.stand == COVER { v.push(spot(3.6, 1.6, -11.0, 0.9, "wall pipe", "listen to pipe", "listen to pipe")) }
+            v.push(spot(1.35, 0.35, -8.9, 0.6, "fallen dwarf", "look at dwarfs", "look at dwarfs"))
+            if g.stand != DOOR { v.push(spot(8.6, 3.9, -16.8, 0.9, "doorway", "go to door", "look at door")) } else { v.push(spot(9.8, 3.9, -18.4, 1.4, "stairs down", "go back", "look at door")) }
+        }
+    }
+    v
+}
+
+/// A few things worth typing next, for people who have never met a parser.
+pub fn Game.ideas(g: Game) -> Vec<str> {
+    if g.dead { return ["retry"] }
+    if g.over { return [] }
+    match g.room {
+        world.KITCHEN => {
+            if g.won && g.called { return ["open door"] }
+            if g.won { return ["knock on pipe", "look at window"] }
+            if !g.has(P_KNOCK) { return ["knock on pipe", if g.has(P_LETTER) { "look at window" } else { "read letter" }, if g.pod { "go out" } else { "take pod" }] }
+            if !g.has(P_LETTER) { return ["read letter", if g.pod { "go out" } else { "take pod" }, "look at window"] }
+            if !g.pod { return ["take pod", "look at window", "look at stove"] }
+            ["go out", "look at window", "look at stove"]
+        }
+        world.MOUTH => if g.asked == Verb.Pay { ["yes", "no"] } else {
+            // the ways on, and whatever here he has not looked at yet
+            let more = if !g.has(P_CHANNEL) { "look at grate" } else if !g.has(P_MARKS) { "look at marks" } else { "look at village" }
+            if g.unread() { ["read letter", more, "enter tunnel"] } else if g.falls > 0 { ["enter tunnel", more.clone(), if more == "look at grate" && !g.has(P_MARKS) { "look at marks" } else { "look at falls" }] } else { [more, "ride lift", "enter tunnel"] }
+        }
+        world.TUNNEL => {
+            let more = if g.has(P_ANSWER) { "look at timbers" } else { "knock on pipe" }
+            if !g.plan { ["take plan", more, "go on"] } else { ["go on", more, "go back"] }
+        }
+        world.GATE => {
+            if g.open { return ["go on", "look at gate", "go back"] }
+            if !g.has(P_GATE) && !g.thawed { return ["look at gate", "look at wheel", "look at latch"] }
+            if !g.thawed { return ["warm latch", "look at wheel", "go on"] }
+            if !g.wedged && !g.tried { return ["turn wheel", "look at wheel", "go on"] }
+            [if g.wedged { "turn wheel" } else { "put sword through wheel" }, "look at wheel", "go on"]
+        }
+        world.FURNACE => {
+            // what there is still to do here, and then the way up
+            let v: Vec<str> = []
+            if !g.warm { v.push("hold pod to crack") }
+            if !g.has(P_HATCH) { v.push("knock on hatch") } else if !g.fed && g.food > MEAL { v.push("send food down") }
+            if !g.has(P_FURNACE) && v.len() < 2 { v.push("look at furnace") }
+            v.push("climb stairs")
+            if v.len() < 3 { v.push(if g.fed { "listen to chute" } else { "look at chute" }) }
+            if v.len() < 3 { v.push("go back") }
+            v
+        }
+        _ => {
+            if g.won { return ["go home", "look at pillar", "listen"] }
+            if g.asked == Verb.Attack { return ["the sword", "the pod"] }
+            if g.asked == Verb.Throw || g.asked == Verb.Warm { return ["the pod", "check pack"] }
+            match g.stand {
+                DOOR => ["go on", "look at wizard", "go back"]
+                COVER => {
+                    let v: Vec<str> = []
+                    if !g.has(P_PILLAR) { v.push("look at pillar") }
+                    if !g.has(P_PIPES) { v.push("listen to pipe") }
+                    if v.len() < 2 && !g.has(P_CHECK) { v.push("check pod") }
+                    // out from behind it only when that is safe
+                    if g.duel.phase == Phase.Calm { v = ["go to wizard"] } else { v.push(if v.len() == 0 { "wait" } else { "look at wizard" }) }
+                    v
+                }
+                FACE => ["fight wizard", if g.warm { "look at wizard" } else { "go back" }, "hide"]
+                _ => ["go to wizard", "hide", "go to door"]
+            }
+        }
+    }
+}

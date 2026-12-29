@@ -1,0 +1,514 @@
+/// The same game in a real terminal, both sides of it.
+///
+///     cavern                 play
+///     cavern --quiet         without sound
+///     cavern --player PROG   what plays the sound files, if not what the system has
+///     cavern --blocks        never use a terminal's own pictures, only characters
+///     cavern --glyphs NAME   octant (finest) or block (works anywhere)
+namespace term
+
+const FRAME: u64 = 33_000_000
+
+/// A film as a row of photographs, twelve to the second.
+struct Film { cued: u64 = 0, name: str = "", bytes: Vec<u8> = [], at: Vec<u64> = [], shown: i64 = -1, wide: u64 = 0, high: u64 = 0, px: Vec<u32> = [], fresh: bool = false }
+
+/// What is heard in each film, and when. A player takes a tenth of a second to start, so that much earlier than on the page.
+fn cues(film: str) -> Vec<(f32, str)> {
+    match film {
+        "knocks" => [(12.9, "answer2"), (16.9, "answer2"), (30.1, "answer")]
+        "throw" => [(0.4, "pulse2"), (1.4, "pulse3"), (2.5, "swell"), (4.4, "shatter"), (4.45, "bolt"), (4.6, "thaw"), (7.3, "shatter")]
+        "kettle" => [(0.1, "kettle")]
+        "water" => [(0.1, "water")]
+        "door" => [(0.7, "door"), (2.0, "halt"), (2.6, "halt"), (3.2, "halt"), (3.8, "halt"), (4.4, "halt"), (5.0, "halt")]
+        "fall" => [(0.4, "lift"), (2.7, "lift"), (5.9, "halted"), (6.8, "strand"), (7.15, "strand"), (7.43, "strand"), (7.67, "strand"), (7.88, "strand"), (8.2, "snap"), (9.75, "crash")]
+        _ => []
+    }
+}
+fn number_of(name: str, real: bool) -> Option<u64> { for i in 0..sound.NAMES.len() { if sound.NAMES[i] == name { return .Some(i * 2 + (if real { 1u64 } else { 0u64 })) } } ; .None }
+
+/// A key that is down. Most terminals never say when it comes up, so each press only counts for a while.
+@derive(Copy)
+struct Held { code: u32, until: f32, fresh: bool }
+
+struct Desk {
+    game: app.App
+    sheet: Sheet = Sheet {}
+    hud: Hud = Hud {}
+    cells: Vec<u32> = []
+    dots: Vec<u8> = []
+    world: Vec<u32> = []
+    wide: u64 = 0
+    high: u64 = 0
+    glyphs: terminal.Glyphs
+    depth: Depth = .Full
+    /// Whether the terminal can show real pixels, and which of two names the last picture had.
+    pixels: bool = false
+    turn: u64 = 0
+    shown: bool = false
+    size: [u64; 4] = [0; 4]
+    speaker: Speaker = Speaker {}
+    tune: str = ""
+    film: Film = Film {}
+    jobs: Vec<Job> = []
+    hands: Vec<std.sys.Thread<Haul>> = []
+    busy: Vec<str> = []
+    book: Vec<Vec<Entry>> = []
+    dir: str = ""
+    tmp: str = ""
+    /// Pictures of the next room, fetched while he is on his way there.
+    stock: Vec<Haul> = []
+    room: u64 = 99
+    film_seen: bool = false
+    clock: f32 = 0.0
+    feet: Vec<Held> = []
+    fast: bool = false
+    /// Whether this terminal says when keys come up.
+    sure: bool = false
+    /// Turning still to be done, so that one step of the mouse is not one jump of the view.
+    turn_x: f32 = 0.0
+    turn_y: f32 = 0.0
+    edge_x: f32 = 0.0
+    edge_y: f32 = 0.0
+    mouse: bool = false
+    mouse_at: Option<(u32, u32)> = .None
+    down: bool = false
+    far: u64 = 0
+    quit: bool = false
+}
+
+fn Desk.fit(mut d: Desk, cols: u64, rows: u64, wpx: u64, hpx: u64) {
+    d.size = [cols, rows, wpx, hpx]
+    d.sheet.size(cols, rows)
+    d.cells = Vec.filled<u32>(cols * rows, 0)
+    d.dots = Vec.filled<u8>(tui.WIDE * tui.HIGH, 0)
+    // the largest picture that leaves room for the words
+    let scale: u64 = 1
+    while scale < 6 && ((tui.COLS + scale - 1) / scale + 2 > cols || (tui.ROWS + scale - 1) / scale + 9 > rows) { scale += 1 }
+    d.game.tty.size(cols, rows, scale)
+    if d.pixels && wpx > 0 && hpx > 0 {
+        let k = std.f32.min(1.0, std.f32.sqrt(560000.0 / (wpx * hpx).to_f32()))
+        d.wide = (wpx.to_f32() * k).to_u64()
+        d.high = (hpx.to_f32() * k).to_u64()
+    } else {
+        d.wide = cols * 2
+        d.high = rows * 4
+    }
+    d.world = Vec.filled<u32>(d.wide * d.high, 0xff000000)
+    d.film.fresh = true
+    let t = d.game.tty.shape()
+    let x = d.wide.to_f32() / cols.to_f32()
+    let y = d.high.to_f32() / rows.to_f32()
+    d.game.lay(t.px.to_f32() * x, t.py.to_f32() * y, x * 0.5 / scale.to_f32(), y * 0.25 / scale.to_f32())
+}
+
+/// What the game tells the page, told to a terminal.
+fn Desk.hear(mut d: Desk) needs { std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    if d.game.outbox == "" { return }
+    let text = ""
+    std.mem.swap(mut text, mut d.game.outbox)
+    for l in std.text.split(text, "\n") {
+        if l == "" { continue }
+        let at = l.find(" ") ?? l.len()
+        let word = l[..at]
+        let rest = if at < l.len() { l[at + 1..].clone() } else { "" }
+        match word {
+            "need" => {
+                d.room = std.num.parse_u64(rest[..rest.find(" ") ?? rest.len()]) catch { _ => 0u64 }
+                // what was fetched ahead of time is handed over at once
+                let old: Vec<Haul> = []
+                std.mem.swap(mut old, mut d.stock)
+                let have: Vec<str> = []
+                std.Vec.drain_with(move old) { move h => if h.job.room == d.room { have.push(h.job.path.clone()); deliver(mut d.game, move h) } }
+                d.ask(rest, have)
+            }
+            "soon" => { d.stock.clear(); d.ask(rest, []) }
+            "say" => { d.hud.says.push(rest.clone()); let n: f32 = 0.0; for s in d.hud.says { n += s.len().to_f32() }; d.hud.fade = 2.6 + n * 0.062 }
+            "hush" => d.hud.says.clear()
+            "sound" => {
+                let real = d.game.u > 0.5 || rest.starts_with("shift")
+                if number_of(rest, real) is .Some(i) { d.speaker.play(i) }
+                let n: u64 = match rest { "knock3" | "answer" | "answer2" | "door3" => 3, "many" => 6, _ => 0 }
+                if n > 0 { d.hud.knocks = n; d.hud.knock_t = 0.0 }
+            }
+            "note" => d.hud.note = rest.clone()
+            "goal" => d.hud.goal = rest.clone()
+            "cap" => d.hud.cap = rest.clone()
+            "card" => d.hud.card = rest.clone()
+            "asks" => d.hud.asks = rest.clone()
+            "tune" => d.tune = rest.clone()
+            "film" => d.roll(rest)
+            "skip" => d.cut()
+            "landed" => { if rest == "1" && d.hud.tips <= 0.0 { d.hud.tips = 9.0 } }
+            "dead" => d.hud.frozen = 0.0
+            "alive" => { d.hud.frozen = -1.0; d.hud.fade = 0.0 }
+            "focus" => d.hud.aim = rest.clone()
+            "line" => { d.hud.asking = rest != ""; d.hud.line = if rest.len() > 1 { rest[1..].clone() } else { "" } }
+            "pack" => d.hud.pack(rest)
+            _ => {}
+        }
+    }
+}
+
+/// Puts the pictures of a room next in line, except those that are here already.
+fn Desk.ask(mut d: Desk, what: str, have: [str]) {
+    let next: Vec<Job> = []
+    for j in wanted(d.dir, d.book, what, d.pixels) {
+        let known = false
+        for p in have { if p == j.path { known = true } }
+        for p in d.busy { if p == j.path { known = true } }
+        if !known { next.push(j.clone()) }
+    }
+    let old: Vec<Job> = []
+    std.mem.swap(mut old, mut d.jobs)
+    for j in old { if j.kind is .Hand || j.kind is .Steel { next.push(j.clone()) } }
+    d.jobs = move next
+}
+
+/// Takes what the helpers have finished, and gives them more to do.
+fn Desk.haul(mut d: Desk) needs { std.sys.Threads, std.sys.Fs } {
+    let i: u64 = 0
+    while i < d.hands.len() {
+        if !d.hands[i].is_finished() { i += 1; continue }
+        let t = d.hands.remove(i) catch { _ => break }
+        let _ = d.busy.remove(i) catch { _ => "" }
+        let got = move t.join()
+        if got.job.kind is .Hand || got.job.kind is .Steel || got.job.room == d.room { deliver(mut d.game, move got) } else { d.stock.push(move got) }
+    }
+    while d.hands.len() < 3 && d.jobs.len() > 0 {
+        let j = d.jobs.remove(0) catch { _ => break }
+        let path = j.path.clone()
+        let started = std.sys.Thread.spawn(move j) { move j => fetch(move j) }
+        match move started { .Ok(t) => { d.hands.push(move t); d.busy.push(move path) }, .Err(e) => { let _ = e } }
+    }
+}
+
+// ---- films --------------------------------------------------------------------------------------
+
+fn Desk.roll(mut d: Desk, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    let f = Film { name: name.clone(), bytes: std.sys.Fs.read("${d.dir}/../films/$name.mjpg") catch { _ => [] } }
+    for i in 0..f.bytes.len() { if i + 2 < f.bytes.len() && f.bytes[i] == 0xff && f.bytes[i + 1] == 0xd8 && f.bytes[i + 2] == 0xff { f.at.push(i) } }
+    d.film = move f
+    d.film_seen = false
+    for c in cues(name) { if number_of(c.1, d.game.wants) is .Some(i) { d.speaker.soon(i) } }
+    // without the photographs there is only the drawn one
+    if d.film.at.len() == 0 && d.game.wants { d.cut() }
+}
+
+fn Desk.cut(mut d: Desk) {
+    d.film = Film {}
+    if d.game.film == "" { return }
+    d.game.film_over(d.film_seen)
+}
+
+fn Desk.project(mut d: Desk) needs { std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    if d.film.name == "" { return }
+    let all = cues(d.film.name)
+    while d.film.cued < all.len() && all[d.film.cued].0 <= d.game.film_t { if number_of(all[d.film.cued].1, d.game.wants) is .Some(i) { d.speaker.play(i) } ; d.film.cued += 1 }
+    // the terminal view draws its own films
+    if !d.game.wants {
+        d.film_seen = true
+        if d.game.film_t >= tui.reel_long(d.film.name) { d.cut() }
+        return
+    }
+    if d.film.at.len() == 0 { d.cut(); return }
+    let i = (d.game.film_t * 12.0).to_i64()
+    if i >= d.film.at.len().to_i64() { d.cut(); return }
+    if i == d.film.shown { return }
+    d.film.shown = i
+    let from = d.film.at[i.to_u64()]
+    let to = if i.to_u64() + 1 < d.film.at.len() { d.film.at[i.to_u64() + 1] } else { d.film.bytes.len() }
+    let img = image.jpeg_decode(d.film.bytes[from..to], image.Caps {}, 8) catch { _ => return }
+    d.film_seen = true
+    d.film.wide = img.w.to_u64()
+    d.film.high = img.h.to_u64()
+    let n = d.film.wide * d.film.high
+    d.film.px.clear()
+    let step = img.pixels.len() / std.num.max(n, 1)
+    for k in 0..n { let at = k * step; d.film.px.push(img.pixels[at].to_u32() | (img.pixels[at + 1].to_u32() << 8) | (img.pixels[at + 2].to_u32() << 16) | 0xff000000) }
+    d.film.fresh = true
+}
+/// One dot of the film when it is shown `wide` by `high`.
+fn Film.at_dot(f: Film, x: u64, y: u64, wide: u64, high: u64) -> u32 {
+    let a = std.num.min((x * 2 + 1) * f.wide / (wide * 2), f.wide - 1)
+    let b = std.num.min((y * 2 + 1) * f.high / (high * 2), f.high - 1)
+    f.px[b * f.wide + a]
+}
+
+// ---- the frame ---------------------------------------------------------------------------------
+
+fn Desk.draw(mut d: Desk, dt: f32, mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    d.sheet.blank()
+    let rolling = d.film.px.len() > 0 && d.game.film != "" && d.game.wants
+    let real = d.game.u > 0.0 || rolling
+    if real {
+        // a film has twelve pictures to the second, and is only fitted and sent again when there is a new one
+        let new = !rolling || d.film.fresh
+        d.film.fresh = false
+        if rolling && new {
+            // as wide as the view, bars above and below
+            let tall = std.num.min(d.wide * d.film.high / d.film.wide, d.high)
+            let top = (d.high - tall) / 2
+            for y in 0..d.high { for x in 0..d.wide { d.world[y * d.wide + x] = if y < top || y >= top + tall { 0xff000000 } else { d.film.at_dot(x, y - top, d.wide, tall) } } }
+        } else if !rolling { let _ = d.game.world(mut d.world, d.wide, d.high) }
+        if d.pixels { if new || !d.shown { d.show(mut out) } } else { d.sheet.photo(d.world, d.wide, d.glyphs) }
+        if d.game.u < 1.0 && !rolling { d.game.print(mut d.cells, mut d.dots); d.sheet.words(d.cells, true) }
+        if rolling { d.hud.under(mut d.sheet) } else if d.game.u >= 1.0 { d.hud.draw(mut d.sheet, dt, d.mouse) }
+    } else {
+        if d.shown { out.push_str("\u{1b}_Ga=d,d=A,q=2\u{1b}\\"); d.shown = false; d.sheet.forget() }
+        d.game.print(mut d.cells, mut d.dots)
+        d.sheet.words(d.cells, false)
+        let t = d.game.tty.shape()
+        d.sheet.picture(d.dots, t.px, t.py, t.pw, t.ph, t.scale, d.glyphs)
+        d.game.coarse = t.scale > 1 || !(d.glyphs is .Octant)
+        d.sheet.write(d.game.writing(), t.px, t.py, t.pw, t.ph, t.scale)
+    }
+    d.sheet.changes(mut out, d.depth)
+}
+
+/// Shows the world as a true picture under the words, in terminals that can (the Kitty protocol). The picture goes by
+/// way of a file the terminal deletes when it has read it.
+fn Desk.show(mut d: Desk, mut out: std.bytes.Bytes) needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.with_capacity(d.wide * d.high * 3)
+    for v in d.world { b.push_u24_le(v & 0xffffff) }
+    let path = "${d.tmp}/tty-graphics-protocol-cavern-${d.turn % 8}.rgb"
+    std.sys.Fs.write_atomic(path, b.view_of()) catch { _ => return }
+    let id = d.turn % 2 + 1
+    d.turn += 1
+    let name = std.enc.base64_str(std.bytes.of_str(path), .Standard)
+    let cols = d.size[0]
+    let rows = d.size[1]
+    out.push_str("\u{1b}[H\u{1b}_Ga=T,f=24,t=t,s=${d.wide},v=${d.high},i=$id,p=1,c=$cols,r=$rows,z=-1,C=1,q=2;$name\u{1b}\\\u{1b}_Ga=d,d=I,i=${3 - id},q=2\u{1b}\\")
+    d.shown = true
+}
+
+// ---- hands --------------------------------------------------------------------------------------
+
+fn small(code: u32) -> u32 { if code >= 65 && code <= 90 { code + 32 } else { code } }
+fn is_foot(k: u32) -> bool { k == 119 || k == 97 || k == 115 || k == 100 || k == app.UP || k == app.DOWN || k == app.LEFT || k == app.RIGHT }
+
+/// Whether keys and the mouse move him about, instead of writing or answering.
+fn Desk.inside(d: Desk) -> bool { d.game.u >= 1.0 && !d.game.typing && !d.game.held() && !d.game.game.dead && !d.game.game.over && !d.game.title }
+
+fn Desk.press(mut d: Desk, code: u32, mods: u8, kind: u8) {
+    let ctrl = mods & terminal.MOD_CTRL != 0
+    let k = if code == terminal.KEY_ENTER { app.ENTER } else if code == terminal.KEY_BACKSPACE { app.ERASE } else if code == terminal.KEY_UP { app.UP } else if code == terminal.KEY_DOWN { app.DOWN } else if code == terminal.KEY_LEFT { app.LEFT } else if code == terminal.KEY_RIGHT { app.RIGHT } else if code == terminal.KEY_TAB { app.TAB } else if code == terminal.KEY_ESCAPE { app.ESC } else if code < 127 { code } else { 0u32 }
+    if kind == terminal.KEY_RELEASE {
+        d.sure = true
+        let i: u64 = 0
+        while i < d.feet.len() { if d.feet[i].code == small(k) { let _ = d.feet.remove(i) catch { _ => break } } else { i += 1 } }
+        return
+    }
+    if ctrl && (code == 99 || code == 67) { d.quit = true; return }
+    if ctrl || mods & terminal.MOD_ALT != 0 || k == 0 { return }
+    if k == app.ESC && d.game.title { d.quit = true; return }
+    if k == app.ENTER {
+        let said = std.text.lower(std.text.trim(d.game.line))
+        if said == "quit" || said == "exit" || said == "bye" { d.quit = true; return }
+    }
+    if d.inside() && is_foot(small(k)) {
+        d.fast = mods & terminal.MOD_SHIFT != 0 || (k >= 65 && k <= 90)
+        for i in 0..d.feet.len() { if d.feet[i].code == small(k) { d.feet[i].until = d.clock + (if d.sure { 30.0 } else { 0.17 }); d.feet[i].fresh = false; return } }
+        d.feet.push(Held { code: small(k), until: d.clock + (if d.sure { 30.0 } else { 0.42 }), fresh: !d.sure })
+        return
+    }
+    if kind == terminal.KEY_REPEAT && (k == app.TAB || d.game.u >= 1.0 && !d.game.typing) { return }
+    d.game.key(k)
+}
+
+/// Tells the game which way he is being walked and turned.
+fn Desk.stride(mut d: Desk, dt: f32) {
+    d.clock += dt
+    let free = d.inside()
+    let i: u64 = 0
+    while i < d.feet.len() { if !free || d.feet[i].until < d.clock { let _ = d.feet.remove(i) catch { _ => break } } else { i += 1 } }
+    let side: f32 = 0.0
+    let ahead: f32 = 0.0
+    let spin: f32 = d.edge_x
+    let tilt: f32 = d.edge_y
+    for h in d.feet {
+        // one press is a small turn; a key that repeats is being held
+        let turn: f32 = if h.fresh { 0.45 } else { 1.0 }
+        match h.code {
+            119 => ahead += 1.0
+            115 => ahead -= 1.0
+            100 => side += 1.0
+            97 => side -= 1.0
+            app.RIGHT => spin += turn
+            app.LEFT => spin -= turn
+            app.UP => tilt -= turn
+            app.DOWN => tilt += turn
+            _ => {}
+        }
+    }
+    if !free { d.turn_x = 0.0; d.turn_y = 0.0; d.edge_x = 0.0; d.edge_y = 0.0; spin = 0.0; tilt = 0.0 }
+    d.game.walk(side, ahead, d.fast, spin, tilt)
+    if std.f32.abs(d.turn_x) + std.f32.abs(d.turn_y) > 0.001 {
+        let k = std.f32.min(dt * 16.0, 1.0)
+        d.game.look(d.turn_x * k, d.turn_y * k)
+        d.turn_x -= d.turn_x * k
+        d.turn_y -= d.turn_y * k
+    }
+}
+
+/// How far into the band along an edge the mouse is, -1 to 1.
+fn over(at: f32, band: f32) -> f32 {
+    let d = std.f32.max(std.f32.abs(at) - (1.0 - band), 0.0) / band
+    if at < 0.0 { 0.0 - d } else { d }
+}
+
+fn Desk.mouse(mut d: Desk, kind: u8, button: u8, col: u32, row: u32) {
+    d.mouse = true
+    let cols = d.size[0]
+    let rows = d.size[1]
+    let inside = d.inside()
+    if kind == terminal.MOUSE_PRESS { d.down = true; d.far = 0 }
+    if kind == terminal.MOUSE_MOVE || kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_PRESS {
+        if d.mouse_at is .Some(was) {
+            let dx = col.to_f32() - was.0.to_f32()
+            let dy = row.to_f32() - was.1.to_f32()
+            d.far += (std.f32.abs(dx) + std.f32.abs(dy)).to_u64()
+            // he looks where the mouse goes, and goes on turning while it rests at an edge
+            if inside && kind != terminal.MOUSE_PRESS { d.turn_x += dx * 2.6 / cols.to_f32(); d.turn_y += dy * 1.7 / rows.to_f32() }
+        }
+        d.mouse_at = .Some((col, row))
+        if inside {
+            d.edge_x = over((col.to_f32() + 0.5) / cols.to_f32() * 2.0 - 1.0, 0.16)
+            d.edge_y = over((row.to_f32() + 0.5) / rows.to_f32() * 2.0 - 1.0, 0.14)
+        }
+        return
+    }
+    if kind == terminal.MOUSE_RELEASE {
+        let still = d.down && d.far < 4
+        d.down = false
+        if !still { return }
+        if d.game.u >= 1.0 { d.game.point(0.0, 0.0); d.game.touch(button == 2) } else { d.game.tap(row.to_u64(), col.to_u64()) }
+    }
+}
+
+/// Waits for the helpers, then lets everything go.
+fn Desk.end(move d: Desk) needs { std.sys.Process } {
+    let Desk { hands, speaker, .. } = move d
+    std.Vec.drain_with(move hands) { move t => { let _ = move t.join() } }
+    move speaker.close()
+}
+
+fn find_dir() -> str needs { std.sys.Fs, std.sys.Process } {
+    let me = std.sys.Process.self_path() catch { _ => "" }
+    let home = std.path.parent(me) catch { _ => "." }
+    for p in ["$home/assets", "$home/../web/assets", "web/assets", "assets"] { if std.sys.Fs.exists("$p/rooms.json") catch { _ => false } { return p.clone() } }
+    ""
+}
+
+/// Listens for the window being closed, or the program being told to stop, where that can be heard.
+fn goodbyes() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
+    let w = std.sys.Signals.open([.Hup, .Int, .Term]) catch { _ => return .None }
+    .Some(move w)
+}
+fn closing(ends: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals } {
+    if ends is .Some(e) { (std.sys.Signals.try_recv(e) catch { _ => .None }) is .Some(_) } else { false }
+}
+
+pub fn main() -> u8 {
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Threads.Live, std.sys.Signals.Live } {
+        let caps = terminal.caps_from_env()
+        let glyphs = caps.glyphs
+        let blocks = false
+        let quiet = false
+        let naming = false
+        let hiring = false
+        let player = ""
+        for a in std.os.args() {
+            if hiring { player = a.clone(); hiring = false; continue }
+            if naming { glyphs = match a { "octant" => .Octant, _ => .Block }; naming = false; continue }
+            match a {
+                "--blocks" => blocks = true
+                "--quiet" => quiet = true
+                "--glyphs" => naming = true
+                "--player" => hiring = true
+                _ => { std.sys.Stdio.eprintln("cavern [--quiet] [--player PROGRAM] [--blocks] [--glyphs octant|block]"); return if a == "--help" || a == "-h" { 0u8 } else { 2u8 } }
+            }
+        }
+        let dir = find_dir()
+        if dir == "" { std.sys.Stdio.eprintln("The pictures are missing. Keep the assets folder next to the program."); return 2 }
+        let far = (std.sys.Env.var_non_empty("SSH_CONNECTION") ?? "") != ""
+        let h = terminal.Host.open()
+        if !h.is_tty() { let _ = h.close(); std.sys.Stdio.eprintln("This is played in a terminal window."); return 2 }
+        // a window that is closed ends the game like any other goodbye: no music goes on, and nothing is left lying about
+        let ends = goodbyes()
+        let d = Desk { game: app.open(), glyphs, dir }
+        d.depth = match caps.color { .Truecolor => .Full, .C256 => .Few, _ => .Sixteen }
+        d.book = std.json.decode<Vec<Vec<Entry>>>(std.sys.Fs.read_text("${d.dir}/rooms.json") catch { _ => "[]" }) catch { _ => [] }
+        d.tmp = "${std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"}/cavern-${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(d.tmp) catch { _ => {} }
+        if !quiet { d.speaker.open(d.tmp.clone(), player) }
+        let ws = h.size()
+        d.fit(ws.ws_col.to_u64(), ws.ws_row.to_u64(), ws.ws_xpixel.to_u64(), ws.ws_ypixel.to_u64())
+        d.jobs.push(Job { kind: .Hand, path: "${d.dir}/hand.jpg", eighths: 4 })
+        d.jobs.push(Job { kind: .Steel, path: "${d.dir}/steel.jpg", eighths: 4 })
+        d.hear()
+        let s = terminal.input_stream()
+        let rx = std.bytes.Bytes.with_capacity(8192)
+        let buf: [u8; 4096] = [0; 4096]
+        let out = std.bytes.Bytes.with_capacity(1 << 18)
+        let last = h.now()
+        let first = last
+        let asked = false
+        // the title of the window, and a question: can you show pictures?
+        out.push_str("\u{1b}]2;The Cavern of the Evil Wizard\u{7}\u{1b}_Gi=31337,s=1,v=1,a=q,t=d,f=24;AAAA\u{1b}\\")
+        while !d.quit {
+            // whatever was pressed, until it is time for the next frame
+            let due = last + FRAME
+            let gone = false
+            while true {
+                let n = h.read(s.wait_deadline(due), mut buf)
+                if n < 0 { gone = true; break }
+                if n > 0 { rx.push_bytes(buf[..n.to_u64()]) }
+                let report = n > 0 && h.last_read_was_report()
+                while true {
+                    let ev = if report { terminal.decode_host_report(mut s, rx.view_of(), h.now()) } else { terminal.decode(mut s, rx.view_of(), h.now()) }
+                    let _ = caps.apply_decoded(s.cursor, ev, rx.view_of())
+                    match ev {
+                        .None => break
+                        .Key { code, mods, kind, .. } => d.press(code, mods, kind)
+                        .Mouse { kind, button, col, row, .. } => d.mouse(kind, button, col, row)
+                        // a terminal that knows this way of speaking can also say when keys come up
+                        .KittyFlags { .. } => if !asked { asked = true; out.push_str("\u{1b}[>3u") }
+                        .Focus { gained } => if !gained { d.feet.clear(); d.edge_x = 0.0; d.edge_y = 0.0 }
+                        .Resize { .. } => { let w = h.size(); d.fit(w.ws_col.to_u64(), w.ws_row.to_u64(), w.ws_xpixel.to_u64(), w.ws_ypixel.to_u64()); out.push_str("\u{1b}[0m\u{1b}[2J") }
+                        _ => {}
+                    }
+                }
+                terminal.compact_input(mut s, mut rx)
+                if h.now() >= due { break }
+            }
+            if gone || closing(ends) { break }
+            let now = h.now()
+            let dt = std.f32.min((now - last).to_f32() * 0.000000001, 0.1)
+            last = now
+            // a terminal says what it can do a moment after it is asked
+            let can = !blocks && !far && caps.resolve_image_protocol() is .Kitty && d.size[2] > 0
+            if can != d.pixels { d.pixels = can; let z = d.size; d.fit(z[0], z[1], z[2], z[3]) }
+            if caps.color is .Truecolor { d.depth = .Full }
+            d.stride(dt)
+            d.haul()
+            d.game.update(dt)
+            d.project()
+            d.hear()
+            d.speaker.step((now - first).to_f32() * 0.000000001)
+            d.speaker.tune(d.tune.clone(), d.game.wants, d.game.film_t)
+            out.push_str("\u{1b}[?2026h\u{1b}[?25l")
+            d.draw(dt, mut out)
+            out.push_str("\u{1b}[?2026l")
+            if !h.write(out.view_of()) { break }
+            out.clear()
+        }
+        if asked { let _ = h.write(std.bytes.of_str("\u{1b}[<u")) }
+        if d.shown { let _ = h.write(std.bytes.of_str("\u{1b}_Ga=d,d=A,q=2\u{1b}\\")) }
+        let _ = h.close()
+        if move ends is .Some(e) { std.sys.Signals.close(move e) catch { _ => {} } }
+        let tmp = d.tmp.clone()
+        move d.end()
+        std.sys.Fs.remove_tree(tmp) catch { _ => {} }
+        0
+    }
+}

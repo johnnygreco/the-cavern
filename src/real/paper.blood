@@ -1,0 +1,141 @@
+/// A sheet of paper in the real view: held up to be read, or lying where it was left.
+namespace real
+
+const TW: u64 = 768
+const TH: u64 = 549
+
+/// The sheet as a picture, at three sizes so that it does not shimmer from far away.
+pub struct Leaf { kind: u64 = 0, big: Vec<u32> = [], half: Vec<u32> = [], small: Vec<u32> = [] }
+
+fn halve(from: [u32], w: u64, h: u64) -> Vec<u32> {
+    let v: Vec<u32> = []
+    for y in 0..h / 2 { for x in 0..w / 2 {
+        let i = y * 2 * w + x * 2
+        let r: u32 = 0
+        let g: u32 = 0
+        let b: u32 = 0
+        for c in [from[i], from[i + 1], from[i + w], from[i + w + 1]] { r += c & 255; g += (c >> 8) & 255; b += (c >> 16) & 255 }
+        v.push((r / 4) | ((g / 4) << 8) | ((b / 4) << 16) | 0xff000000)
+    } }
+    v
+}
+
+/// A sheet written out as a picture `wide` by `tall`.
+pub fn written(kind: u64, wide: u64, tall: u64) -> Vec<u32> {
+    let up = wide.to_f32() / TW.to_f32()
+    let v: Vec<f32> = Vec.filled<f32>(wide * tall * 3, 0.0)
+    for y in 0..tall { for x in 0..wide {
+        let fx = x.to_f32() / up
+        let fy = y.to_f32() / up
+        let n = 0.80 + 0.14 * grain(fx * 0.018, fy * 0.018) + 0.07 * grain(fx * 0.09 + 7.0, fy * 0.09) + 0.05 * hash(y * wide + x)
+        // folded twice, and handled
+        let fold = std.f32.min(std.f32.abs(fx - 256.0), std.f32.min(std.f32.abs(fx - 512.0), std.f32.abs(fy - 274.0)))
+        n *= 1.0 - 0.10 * world.smooth(3.0, 0.0, fold)
+        let e = std.f32.min(std.f32.min(fx, TW.to_f32() - 1.0 - fx), std.f32.min(fy, TH.to_f32() - 1.0 - fy))
+        n *= 0.80 + 0.20 * world.smooth(0.0, 26.0, e)
+        let i = (y * wide + x) * 3
+        v[i] = 226.0 * n
+        v[i + 1] = 206.0 * n
+        v[i + 2] = 168.0 * n
+    } }
+    let k = wide.to_f32() / world.SHEET_W
+    for s in world.strokes(kind) {
+        let (r, g, b) = match s.ink { 0 => (38.0f32, 33.0f32, 44.0f32), 1 => (28.0f32, 96.0f32, 132.0f32), _ => (158.0f32, 30.0f32, 78.0f32) }
+        let ax = s.ax * k
+        let ay = s.ay * k
+        let bx = s.bx * k
+        let by = s.by * k
+        let w = std.f32.max(s.wide * k * 0.5, 0.9)
+        let dx = bx - ax
+        let dy = by - ay
+        let q = 1.0 / std.f32.max(dx * dx + dy * dy, 0.01)
+        let x0 = std.f32.max(std.f32.min(ax, bx) - w - 2.0, 0.0).to_u64()
+        let y0 = std.f32.max(std.f32.min(ay, by) - w - 2.0, 0.0).to_u64()
+        let x1 = std.num.min((std.f32.max(ax, bx) + w + 2.0).to_u64(), wide - 1)
+        let y1 = std.num.min((std.f32.max(ay, by) + w + 2.0).to_u64(), tall - 1)
+        for y in y0..y1 + 1 { for x in x0..x1 + 1 {
+            let px = x.to_f32() - ax
+            let py = y.to_f32() - ay
+            let t = world.clamp01((px * dx + py * dy) * q)
+            let ex = px - dx * t
+            let ey = py - dy * t
+            let c = world.clamp01(w + 0.6 - std.f32.sqrt(ex * ex + ey * ey)) * 0.92
+            if c <= 0.0 { continue }
+            let i = (y * wide + x) * 3
+            v[i] += (r - v[i]) * c
+            v[i + 1] += (g - v[i + 1]) * c
+            v[i + 2] += (b - v[i + 2]) * c
+        } }
+    }
+    let out: Vec<u32> = []
+    for i in 0..wide * tall { out.push(std.f32.min(v[i * 3], 255.0).to_u32() | (std.f32.min(v[i * 3 + 1], 255.0).to_u32() << 8) | (std.f32.min(v[i * 3 + 2], 255.0).to_u32() << 16) | 0xff000000) }
+    out
+}
+/// Writes it out, unless it already is.
+pub fn Leaf.write(mut l: Leaf, kind: u64) {
+    if l.kind == kind { return }
+    l.kind = kind
+    l.big = written(kind, TW, TH)
+    l.half = halve(l.big, TW, TH)
+    l.small = halve(l.half, TW / 2, TH / 2)
+}
+
+/// Lays the sheet into the picture. `corner` is its top left, `across` and `down` run along its edges. With `behind`,
+/// whatever stands in front of it hides it.
+@overflow(wrap)
+pub fn Leaf.lay(l: Leaf, mut out: [u32], far: [f32], eye: pano.Camera, wide: u64, high: u64, corner: world.P3, across: world.P3, down: world.P3, tint: world.P3, behind: bool) {
+    if l.kind == 0 { return }
+    let x0: f32 = 100000.0
+    let y0: f32 = 100000.0
+    let x1: f32 = -1.0
+    let y1: f32 = -1.0
+    let whole = true
+    for i in 0..4u64 {
+        let c = world.P3.add(corner, world.P3.add(world.P3.mul(across, if i & 1 == 1 { 1.0 } else { 0.0 }), world.P3.mul(down, if i & 2 == 2 { 1.0 } else { 0.0 })))
+        let q = eye.project(c)
+        if q.z < 0.05 { whole = false; continue }
+        x0 = std.f32.min(x0, q.x)
+        y0 = std.f32.min(y0, q.y)
+        x1 = std.f32.max(x1, q.x)
+        y1 = std.f32.max(y1, q.y)
+    }
+    if !whole { x0 = 0.0; y0 = 0.0; x1 = wide.to_f32(); y1 = high.to_f32() }
+    if x1 < 0.0 || y1 < 0.0 || x0 > wide.to_f32() || y0 > high.to_f32() { return }
+    let o = world.P3.sub(eye.at, corner)
+    let n = world.p3(across.y * down.z - across.z * down.y, across.z * down.x - across.x * down.z, across.x * down.y - across.y * down.x)
+    let uu = 1.0 / world.P3.dot(across, across)
+    let vv = 1.0 / world.P3.dot(down, down)
+    let level: u64 = if x1 - x0 > 520.0 { 0 } else if x1 - x0 > 230.0 { 1 } else { 2 }
+    let tex: [u32] = if level == 0 { l.big.view_of() } else if level == 1 { l.half.view_of() } else { l.small.view_of() }
+    let tw = TW >> level
+    let th = TH >> level
+    let edge = 1.5 / std.f32.max(x1 - x0, 1.0)
+    let on = 0.0 - world.P3.dot(o, n)
+    for y in std.f32.max(y0, 0.0).to_u64()..std.num.min((std.f32.max(y1, 0.0) + 1.0).to_u64(), high) {
+        let py = (eye.cy - y.to_f32()) * eye.sy
+        for x in std.f32.max(x0, 0.0).to_u64()..std.num.min((std.f32.max(x1, 0.0) + 1.0).to_u64(), wide) {
+            let px = (x.to_f32() - eye.cx) * eye.sx
+            let d = world.P3.add(eye.ahead, world.P3.add(world.P3.mul(eye.right, px), world.P3.mul(eye.up, py)))
+            let t = on / world.P3.dot(d, n)
+            if !(t > 0.02) || t > 40.0 { continue }
+            let h = world.P3.add(o, world.P3.mul(d, t))
+            let u = world.P3.dot(h, across) * uu
+            let v = world.P3.dot(h, down) * vv
+            if u < 0.0 || v < 0.0 || u > 1.0 || v > 1.0 { continue }
+            let at = y * wide + x
+            if behind && t * std.f32.sqrt(1.0 + px * px + py * py) > far[at] + 0.09 { continue }
+            let fx = u * (tw - 2).to_f32()
+            let fy = v * (th - 2).to_f32()
+            let i = fy.to_u64() * tw + fx.to_u64()
+            let ku = ((fx - std.f32.floor(fx)) * 256.0).to_u32()
+            let kv = ((fy - std.f32.floor(fy)) * 256.0).to_u32()
+            let c = between(between(tex[i], tex[i + 1], ku), between(tex[i + tw], tex[i + tw + 1], ku), kv)
+            let r = std.f32.min((c & 255).to_f32() * tint.x, 255.0).to_u32()
+            let g = std.f32.min(((c >> 8) & 255).to_f32() * tint.y, 255.0).to_u32()
+            let b = std.f32.min(((c >> 16) & 255).to_f32() * tint.z, 255.0).to_u32()
+            let e = std.f32.min(std.f32.min(u, 1.0 - u), std.f32.min(v, 1.0 - v)) / edge
+            let paper = r | (g << 8) | (b << 16) | 0xff000000
+            out[at] = if e >= 1.0 { paper } else { between(out[at], paper, (e * 256.0).to_u32()) }
+        }
+    }
+}

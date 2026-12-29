@@ -1,0 +1,173 @@
+/// The parts of the films that happen at home are played in the very kitchen he stands in, where there is a chip to draw it.
+/// The camera moves as it did for the other takes in film/evil/reel.blood, and when the film is over it goes into his eyes.
+namespace app
+
+/// Where the camera is, what it looks at, how tall its view is, and how far off things are sharp.
+@derive(Copy)
+struct View { eye: world.P3, yaw: f32, pitch: f32, fov: f32, focus: f32, lens: f32, roll: f32 = 0.0 }
+
+/// How long the camera takes to become his eyes.
+const HOMING: f32 = 1.7
+
+fn sight(eye: world.P3, to: world.P3, degrees: f32, lens: f32) -> View {
+    let (yaw, pitch) = toward(eye, to)
+    View { eye, yaw, pitch, fov: degrees * std.f32.PI / 180.0, focus: to.sub(eye).length(), lens }
+}
+/// A blow that rings: sharp at once, gone in a third of a second.
+fn blow(t: f32, at: f32) -> f32 { if t < at { 0.0 } else { std.f32.exp(0.0 - (t - at) * 11.0) * std.f32.sin((t - at) * 70.0) } }
+fn knocking(t: f32) -> f32 { blow(t, 1.70) + blow(t, 2.10) + blow(t, 2.50) }
+
+/// Which take is played at home in this film, and when it begins. The door is his to open, so it is already on its way when that one comes on.
+fn home_take(film: str) -> (u64, f32) { match film { "knocks" => (3, 19.6), "kettle" => (7, 0.0), "door" => (9, 0.0 - 3.4), "fall" => (10, 0.0), _ => (0, 0.0) } }
+/// And where.
+fn stage_of(film: str) -> u64 { if film == "fall" { world.MOUTH } else { world.KITCHEN } }
+
+/// The take that is on, or 0, and how far it has got. It is made ready a moment before it is shown.
+fn App.part(a: App) -> (u64, f32) {
+    // the opening is only ever played for the camera
+    if a.scouting { return if a.at_room == world.MOUTH && a.loose() && a.ready() { (1, a.film_t) } else { (0, 0.0) } }
+    if a.film == "" || a.u < 1.0 || a.at_room != stage_of(a.film) || !a.loose() || !a.ready() { return (0, 0.0) }
+    let (take, from) = home_take(a.film)
+    if take == 0 || a.film_t < from - 0.4 { return (0, 0.0) }
+    (take, std.f32.max(a.film_t - from, 0.0))
+}
+/// Whether the page should show this instead of the film: 1 when it is nearly time, 2 when it is.
+pub fn App.staged(a: App) -> f32 {
+    let (take, _) = a.part()
+    if take == 0 { return 0.0 }
+    let (_, from) = home_take(a.film)
+    if a.film_t < from { 1.0 } else { 2.0 }
+}
+
+/// When the opening leaves the valley for the mountain.
+const OVER_TO_THE_MINE: f32 = 6.4
+
+fn direct(take: u64, t: f32) -> View {
+    match take {
+        10 => riding(t)
+        // five fires in a dark valley, and the mountain that ought to be warming it
+        1 => if t < OVER_TO_THE_MINE {
+            let k = t / OVER_TO_THE_MINE
+            sight(world.P3.lerp(v3(2.7, 3.5, 5.2), v3(1.7, 3.2, 7.2), k), world.P3.lerp(v3(10.6, -4.2, 60.0), v3(11.2, -5.6, 60.0), k), world.mix(32.0, 27.0, k), 0.0)
+        } else {
+            let s = t - OVER_TO_THE_MINE
+            let k = world.smooth(0.0, 4.0, s)
+            let eye = world.P3.lerp(v3(4.4, 2.3, 6.8), v3(0.7, 1.85, 2.3), k)
+            sight(eye, world.P3.lerp(v3(-1.6, 14.5, -12.0), v3(0.5, 2.75, -9.0), world.smooth(0.05, 3.7, s)), world.mix(52.0, 46.0, k), 0.0)
+        }
+        // his kitchen, and the only warm thing in it; then the pipe that starts to knock
+        3 => {
+            let near = world.smooth(0.0, 4.8, t)
+            let k = world.smooth(8.3, 10.5, t)
+            let jolt = blow(t, 10.6) + blow(t, 10.96) + blow(t, 11.32)
+            let close = world.P3.lerp(v3(-0.42, 1.06, -3.18), v3(-0.32, 1.11, -3.08), world.smooth(3.6, 9.6, t))
+            let eye = world.P3.lerp(world.P3.lerp(v3(0.62, 1.62, -1.55), close, near), v3(0.05, 1.42, -4.36), k)
+            let to = world.P3.lerp(world.P3.lerp(v3(-0.95, 0.98, -4.70), v3(-0.80, 0.84, -3.82), near), v3(world.PIPE_X + jolt * 0.006, 1.42 + jolt * 0.010, -5.42), k)
+            let push = world.smooth(9.8, 15.0, t) * 0.14
+            sight(v3(eye.x + push * 0.3, eye.y, eye.z - push), to, world.mix(50.0, 36.0, near), 0.011 * (0.25 + 0.75 * near))
+        }
+        // a kettle, all by itself
+        7 => {
+            let k = world.smooth(0.3, 7.6, t)
+            let eye = world.P3.lerp(v3(1.62, 1.16, -4.18), v3(0.55, 1.50, -2.45), k)
+            let to = world.P3.lerp(v3(1.46, 1.03, -4.86), v3(1.05, 1.20, -5.0), k)
+            sight(eye, to, world.mix(34.0, 44.0, k), 0.012 * (1.0 - 0.6 * k))
+        }
+        // three knocks at the front door, and who it was
+        _ => {
+            let k = world.smooth(0.0, 6.4, t)
+            let near = world.smooth(6.0, 11.4, t)
+            let eye = world.P3.lerp(world.P3.lerp(v3(-0.55, 1.52, -2.55), v3(-1.52, 1.58, -2.86), k), v3(-1.66, 1.50, -3.16), near)
+            let to = world.P3.lerp(world.P3.lerp(v3(-1.55, 1.30, -5.6), v3(-2.55, 1.20, -5.7), world.smooth(0.2, 3.6, t)), v3(-2.78, 1.13, -6.3), world.smooth(4.6, 7.4, t))
+            sight(v3(eye.x, eye.y + knocking(t) * 0.004, eye.z), to, world.mix(42.0, 34.0, world.smooth(4.8, 10.4, t)), 0.006)
+        }
+    }
+}
+
+/// What the camera sees now, if it is not simply his eyes: a take, or the way from the end of one into his head.
+fn App.lens(a: App) -> Option<View> {
+    let (take, t) = a.part()
+    if take > 0 { return .Some(direct(take, t)) }
+    if a.lying() { return .Some(a.laid()) }
+    if a.homing >= 0.0 && a.homing < HOMING { return .Some(a.last_view) }
+    .None
+}
+/// Puts the camera where it should be, given where his eyes are and how tall his own view is.
+fn App.through(a: App, own: pano.Camera, wide: u64, high: u64) -> pano.Camera {
+    let .Some(v) = a.lens() else { return own }
+    if a.lying() {
+        let c = pano.camera(v.eye, v.yaw, v.pitch, v.roll, v.fov, wide, high)
+        if a.u >= 1.0 { return c }
+        // and out of it again, if that is where he is going
+        let k = world.smooth(0.72, 1.0, a.u)
+        let way = world.P3.lerp(own.ahead, c.ahead, k).unit()
+        let up = world.P3.lerp(own.up, c.up, k)
+        let right = way.cross(up).unit()
+        return pano.Camera { at: world.P3.lerp(own.at, c.at, k), ahead: way, right, up: right.cross(way), ..own }
+    }
+    // a film is twice as wide as it is high, whatever the window is
+    let bars = std.f32.max(high.to_f32() * 2.0 / std.f32.max(wide.to_f32(), 1.0), 1.0)
+    let tall = std.f32.tan(v.fov * 0.5) * bars
+    let (take, _) = a.part()
+    if take > 0 { return pano.camera(v.eye, v.yaw, v.pitch, v.roll, 2.0 * std.f32.atan(tall), wide, high) }
+    let k = world.smooth(0.0, 1.0, a.homing / HOMING)
+    let yaw = v.yaw + turn_by(v.yaw, a.yaw) * k
+    pano.camera(world.P3.lerp(v.eye, own.at, k), yaw, world.mix(v.pitch, a.pitch, k), 0.0, 2.0 * std.f32.atan(world.mix(tall, std.f32.tan(a.fov * 0.5), k)), wide, high)
+}
+/// How far off things are sharp, and how wide the lens is open: not at all when he looks for himself, but for what he reads.
+fn App.blur(a: App) -> (f32, f32) {
+    let (take, _) = a.part()
+    match a.lens() {
+        .Some(v) => (v.focus, if take > 0 { v.lens } else { v.lens * (1.0 - world.smooth(0.0, 0.7, a.homing / HOMING)) })
+        .None => (0.5, if a.u >= 1.0 { 0.010 * world.smooth(0.3, 1.0, a.paper_up) } else { 0.0 })
+    }
+}
+
+/// How strongly the stove at home burns, and how far the kettle has got.
+fn App.fire(a: App) -> f32 {
+    if a.at_room != world.KITCHEN || !a.game.won { return 0.0 }
+    let (take, _) = a.part()
+    match take { 7 | 9 => 1.0, _ => if a.film == "" { 1.0f32 } else { 0.0f32 } }
+}
+fn App.simmer(a: App) -> f32 {
+    let (take, t) = a.part()
+    if take == 7 { world.smooth(2.0, 5.0, t) } else if a.boiling() { 1.0 } else { 0.0 }
+}
+/// How far the front door stands open to them, and whether they are there at all.
+fn App.welcome(a: App) -> (bool, f32) {
+    if a.home() { return (true, 1.0) }
+    let (take, t) = a.part()
+    if take == 9 { (true, world.smooth(4.2, 6.3, t) + std.f32.max(knocking(t), 0.0) * 0.006) } else { (false, 0.0) }
+}
+
+/// Sets the kitchen up for one take, so that pictures of it can be put into the films themselves.
+pub fn App.rehearse(mut a: App, take: u64, t: f32) {
+    a.title = false
+    a.u = 1.0
+    a.going = 0
+    a.scouting = take == 1
+    let where = if take == 1 || take == 10 { world.MOUTH } else { world.KITCHEN }
+    a.at_room = where
+    a.game.room = where
+    if take == 1 {
+        if (a.film_t < OVER_TO_THE_MINE) != (t < OVER_TO_THE_MINE) { a.cuts += 1 }
+        a.film = "knocks"
+        a.film_t = t
+        a.game.won = false
+        a.game.over = false
+        return
+    }
+    if take == 10 {
+        a.film = "fall"
+        a.film_t = t
+        a.game.won = false
+        a.game.over = false
+        return
+    }
+    a.film = match take { 3 => "knocks", 7 => "kettle", _ => "door" }
+    let (_, from) = home_take(a.film)
+    a.film_t = from + t
+    a.game.won = take != 3
+    a.game.over = take != 3
+    a.game.open = take == 9
+}

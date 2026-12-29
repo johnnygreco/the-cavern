@@ -1,0 +1,118 @@
+/// The materials every room is built from, painted once and shared.
+namespace bloodshot.evil
+
+pub struct Kit {
+    pub ice: bloodshot.Material3D
+    pub snow: bloodshot.Material3D
+    pub rock: bloodshot.Material3D
+    pub brick: bloodshot.Material3D
+    pub timber: bloodshot.Material3D
+    pub iron: bloodshot.Material3D
+    pub brass: bloodshot.Material3D
+    pub copper: bloodshot.Material3D
+    pub plaster: bloodshot.Material3D
+    pub plank: bloodshot.Material3D
+}
+
+const ICE_PX: u32 = 2048
+/// Metres covered by one ice tile.
+const ICE_SPAN: f32 = 2.0
+
+@derive(Copy)
+struct IceTexel { height: f32, crack: f32, cloud: f32 }
+
+/// One tile of old glacier ice, in metres of relief.
+priv fn ice_texel(x: u32, y: u32) -> IceTexel {
+    let u = (x.to_f32() + 0.5) / ICE_PX.to_f32()
+    let v = (y.to_f32() + 0.5) / ICE_PX.to_f32()
+    let n = bloodshot.Noise { seed: 91u32 }
+    let m = bloodshot.Noise { seed: 14u32 }
+    let slow = bloodshot.TileNoiseOptions { period_x: 5u32, period_y: 5u32, octaves: 4u32, gain: 0.5 }
+    let wx = (n.fbm2_tile(u, v, slow) - 0.5) * 0.10
+    let wy = (m.fbm2_tile(u, v, slow) - 0.5) * 0.10
+    // thumb-print scallops, the mark moving air leaves on ice
+    let (d1, _) = n.worley2_tile(u + wx, v + wy, 9u32, 9u32)
+    let (d2, _) = m.worley2_tile(u - wy, v + wx, 26u32, 26u32)
+    let dish = d1 * d1 * 0.0095 + d2 * d2 * 0.0026
+    let fine = (m.fbm2_tile(u, v, bloodshot.TileNoiseOptions { period_x: 44u32, period_y: 44u32, octaves: 4u32, gain: 0.55 }) - 0.5) * 0.0034
+    // two families of fractures
+    let (_, e1) = m.worley2_tile(u + wx * 1.8, v + wy * 1.8, 5u32, 5u32)
+    let (_, e2) = n.worley2_tile(u + wy * 0.9, v - wx * 0.9, 15u32, 15u32)
+    let gate = world.smooth(0.44, 0.60, n.fbm2_tile(u, v, bloodshot.TileNoiseOptions { period_x: 3u32, period_y: 3u32, octaves: 3u32, gain: 0.5 }))
+    let crack = std.f32.max(world.smooth(0.026, 0.003, e1), world.smooth(0.040, 0.005, e2) * gate * 0.75)
+    let cloud = world.smooth(0.40, 0.70, n.fbm2_tile(u, v, bloodshot.TileNoiseOptions { period_x: 7u32, period_y: 7u32, octaves: 6u32, gain: 0.6 }))
+    IceTexel { height: dish + fine - crack * 0.0030, crack, cloud }
+}
+
+@derive(Copy)
+struct IceHeight { px: u32 }
+@derive(Copy)
+struct IceRough { px: u32 }
+@derive(Copy)
+struct IceTint { px: u32 }
+
+impl bloodshot.PixelKernel<f32> for IceHeight {
+    fn eval(_k: IceHeight, x: u32, y: u32) -> f32 { ice_texel(x, y).height }
+}
+impl bloodshot.PixelKernel<f32> for IceRough {
+    fn eval(_k: IceRough, x: u32, y: u32) -> f32 {
+        let t = ice_texel(x, y)
+        std.f32.clamp(0.24 + 0.72 * t.cloud + t.crack * 0.4, 0.05, 1.0)
+    }
+}
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for IceTint {
+    fn eval(_k: IceTint, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let t = ice_texel(x, y)
+        // clear ice is deep and blue, bubbles and fractures are white
+        let k = std.f32.clamp(t.cloud * 0.62 + t.crack * 0.42, 0.0, 1.0)
+        bloodshot.Rgba2D { r: world.mix(0.30, 0.90, k), g: world.mix(0.62, 0.95, k), b: world.mix(0.76, 0.98, k), a: 1.0 }
+    }
+}
+
+priv fn recipe(mut g: bloodshot.Geometry3D, slug: str, tiles: f32) -> bloodshot.Material3D fails { bloodshot.Error } {
+    let .Some(spec) = materials.find(slug) else { fail bloodshot.Error { kind: .InvalidInput, detail: "no recipe $slug" } }
+    let (m, _) = bloodshot.materials.bake_material(mut g, spec, 512, 512, 1.0, 7u32)?
+    bloodshot.Material3D { triplanar_scale: tiles, ..move m }
+}
+
+pub fn make_kit(mut g: bloodshot.Geometry3D) -> Kit needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let height = bloodshot.Field2D.bake_par<IceHeight>(ICE_PX, ICE_PX, IceHeight { px: ICE_PX })
+    let rough = bloodshot.Field2D.bake_par<IceRough>(ICE_PX, ICE_PX, IceRough { px: ICE_PX })
+    let tint = bloodshot.Color2D.bake_par<IceTint>(ICE_PX, ICE_PX, IceTint { px: ICE_PX })
+    let bump = height.to_slope(ICE_PX.to_f32() / ICE_SPAN, .Repeat).upload_normal16(mut g)?
+    let rough_map = rough.upload_linear(mut g)?
+    let ice = bloodshot.Material3D {
+        albedo: bloodshot.v3(0.94, 0.98, 1.0), roughness: 0.62, base_ior: 1.31
+        subsurface: 1.0, subsurface_radius: bloodshot.v3(0.030, 0.110, 0.170), subsurface_random_walk: true
+        clearcoat: 0.85, coat_roughness: 0.09, coat_ior: 1.33
+        albedo_map: tint.upload_srgb(mut g)?, normal_map: bump, coat_normal_map: bump, roughness_map: rough_map
+        triplanar_scale: 1.0 / ICE_SPAN, normal_strength: 1.0, coat_normal_strength: 0.8, specular_aa: 1.0
+        weather: bloodshot.Weathering {
+            roughness_breakup: 0.25, scale: 1.7
+            top_amount: 0.78, top_color: bloodshot.v3(0.80, 0.85, 0.90), top_roughness: 0.95, top_threshold: 0.60
+            ao_strength: 0.55, ao_radius: 0.35, ao_color: bloodshot.v3(0.02, 0.09, 0.13)
+        }
+    }
+    let basalt = bloodshot.mineral_tile(.Basalt, bloodshot.MineralSpec { px: 2048u32, size_m: .Some(1.8), tint: bloodshot.v3(0.80, 0.86, 0.95), age: 0.45, seed: 5u32 })
+    let rock = basalt.material(mut g)?
+    let frost = bloodshot.Weathering {
+        top_amount: 0.9, top_color: bloodshot.v3(0.78, 0.84, 0.90), top_roughness: 0.95, top_threshold: 0.50
+        ao_strength: 0.6, ao_radius: 0.25, ao_color: bloodshot.v3(0.03, 0.04, 0.05), mottle: 0.25, scale: 1.3
+    }
+    let limestone = bloodshot.mineral_tile(.Limestone, bloodshot.MineralSpec { px: 1024u32, size_m: .Some(0.9), tint: bloodshot.v3(0.62, 0.40, 0.30), age: 0.8, seed: 9u32 })
+    Kit {
+        ice: move ice
+        snow: recipe(mut g, "snow_powder", 1.0)?
+        rock: bloodshot.Material3D { weather: frost.clone(), ..move rock }
+        brick: bloodshot.Material3D { weather: frost.clone(), ..limestone.material(mut g)? }
+        timber: bloodshot.Material3D { weather: frost.clone(), ..recipe(mut g, "timber_weathered", 1.4)? }
+        iron: bloodshot.Material3D { weather: move frost, ..recipe(mut g, "cast_iron_painted", 2.0)? }
+        plaster: recipe(mut g, "plaster_lime", 0.8)?
+        plank: recipe(mut g, "walnut_dark", 1.1)?
+        brass: recipe(mut g, "brass_brushed", 4.0)?
+        copper: bloodshot.Material3D {
+            albedo: bloodshot.v3(0.72, 0.34, 0.20), metallic: 1.0, roughness: 0.34
+            weather: bloodshot.Weathering { roughness_breakup: 0.6, mottle: 0.5, scale: 9.0, streak_amount: 0.4, grime_color: bloodshot.v3(0.10, 0.22, 0.19) }
+        }
+    }
+}

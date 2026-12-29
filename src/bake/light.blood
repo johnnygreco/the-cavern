@@ -1,0 +1,325 @@
+/// How light gets about: every ray is followed from where it is seen, off three surfaces, to where it came from.
+namespace bake
+
+/// What falls on one vertex: from everywhere at once, mostly from where, how much from the lights that come and go, and how
+/// much of what is above it is open.
+@derive(Copy)
+pub struct Fall { pub fall: world.P3, pub from: world.P3, pub other: f32, pub open: f32 }
+
+@overflow(wrap)
+fn mixed(a: u32) -> u32 {
+    let x = a
+    x = (x ^ (x >> 16)) * 0x45d9f3b
+    x = (x ^ (x >> 16)) * 0x45d9f3b
+    x ^ (x >> 16)
+}
+struct Dice { s: u32 }
+@overflow(wrap)
+fn Dice.roll(mut d: Dice) -> f32 { d.s = d.s * 747796405 + 2891336453; let w = ((d.s >> ((d.s >> 28) + 4)) ^ d.s) * 277803737; ((w >> 22) ^ w).to_f32() * 2.3283064e-10 }
+
+/// A direction about `n`, more often close to it, from two numbers.
+fn about(n: world.P3, a: f32, b: f32) -> world.P3 {
+    let s = if n.z < 0.0 { -1.0f32 } else { 1.0f32 }
+    let k = -1.0 / (s + n.z)
+    let c = n.x * n.y * k
+    let u = world.p3(1.0 + s * n.x * n.x * k, s * c, 0.0 - s * n.x)
+    let v = world.p3(c, s + n.y * n.y * k, 0.0 - n.y)
+    let r = std.f32.sqrt(a)
+    let t = b * 6.2831853
+    u.mul(r * std.f32.cos(t)).add(v.mul(r * std.f32.sin(t))).add(n.mul(std.f32.sqrt(std.f32.max(1.0 - a, 0.0))))
+}
+fn times(a: world.P3, b: world.P3) -> world.P3 { world.p3(a.x * b.x, a.y * b.y, a.z * b.z) }
+fn grey(a: world.P3) -> f32 { a.x * 0.30 + a.y * 0.52 + a.z * 0.18 }
+
+/// How much of a light falls on a surface, by one ray to a random part of it.
+fn shone(t: Tree, l: world.Light, at: world.P3, n: world.P3, mut dice: Dice) -> (world.P3, world.P3) {
+    let none = (world.p3(0.0, 0.0, 0.0), n)
+    if l.kind == world.Glow.Sun {
+        let d = l.aim.mul(-1.0).add(world.p3(dice.roll() - 0.5, dice.roll() - 0.5, dice.roll() - 0.5).mul(l.size * 2.0))
+        d = d.mul(1.0 / d.length())
+        let c = d.dot(n)
+        if c <= 0.0 || t.cast(at, d, 90.0, true).tri != MISS { return none }
+        return (l.tint.mul(c), d)
+    }
+    let p = l.at
+    if l.kind == world.Glow.Pane {
+        // it stands upright, facing along `aim`
+        let side = world.p3(0.0 - l.aim.z, 0.0, l.aim.x)
+        side = side.mul(1.0 / side.length())
+        let up = world.p3(side.y * l.aim.z - side.z * l.aim.y, side.z * l.aim.x - side.x * l.aim.z, side.x * l.aim.y - side.y * l.aim.x)
+        p = p.add(side.mul((dice.roll() * 2.0 - 1.0) * l.size)).add(up.mul((dice.roll() * 2.0 - 1.0) * l.high))
+    } else { p = p.add(world.p3(dice.roll() - 0.5, dice.roll() - 0.5, dice.roll() - 0.5).mul(l.size * 1.6)) }
+    let v = p.sub(at)
+    let q = v.dot(v)
+    let far = std.f32.sqrt(q)
+    let d = v.mul(1.0 / std.f32.max(far, 0.001))
+    let c = d.dot(n)
+    if c <= 0.0 { return none }
+    let e = l.tint.mul(c / (q + 0.04))
+    if l.kind == world.Glow.Spot {
+        let k = world.smooth(l.none, l.full, 0.0 - d.dot(l.aim))
+        if k <= 0.0 { return none }
+        e = e.mul(k)
+    }
+    if l.kind == world.Glow.Pane {
+        let k = 0.0 - d.dot(l.aim)
+        if k <= 0.0 { return none }
+        e = l.tint.mul(c * k * l.size * l.high * 4.0 / std.f32.max(q, 0.01))
+    }
+    if t.cast(at, d, far - l.size - 0.02, true).tri != MISS { return none }
+    (e, d)
+}
+
+/// What a ray sees: plainly, by the light of what comes and goes, how far off, and whether it was the back of something.
+fn seen_along(t: Tree, skin: Vec<u8>, lights: Vec<world.Light>, sky: bool, at: world.P3, d: world.P3, mut dice: Dice) -> (world.P3, f32, f32, bool) {
+    let sum = world.p3(0.0, 0.0, 0.0)
+    let other: f32 = 0.0
+    let left = world.p3(1.0, 1.0, 1.0)
+    let dim: f32 = 1.0
+    let first: f32 = 100.0
+    let p = at
+    let way = d
+    for bounce in 0..4u64 {
+        let hit = t.cast(p, way, 80.0, false)
+        if hit.tri == MISS {
+            if sky { sum = sum.add(times(left, world.dusk(way))) }
+            break
+        }
+        if bounce == 0 { first = hit.t; if hit.back { return (sum, other, first, true) } }
+        if hit.back { break }
+        let n = t.facing(hit.tri)
+        let a = world.albedo(skin[t.which(hit.tri)].to_u64())
+        left = times(left, a)
+        dim *= grey(a)
+        p = p.add(way.mul(hit.t)).add(n.mul(0.004))
+        // every light at the first surface, then one of them for all
+        let some = lights.len().to_f32()
+        let pick = if bounce == 0 { 99u64 } else { std.num.min((dice.roll() * some).to_u64(), lights.len() - 1) }
+        for i in 0..lights.len() {
+            if pick != 99 && pick != i { continue }
+            let (e, _) = shone(t, lights[i], p, n, mut dice)
+            let k = (if pick == 99 { 1.0f32 } else { some }) * 0.31831
+            if lights[i].set == 1 { other += grey(e) * dim * k } else { sum = sum.add(times(left, e).mul(k)) }
+        }
+        way = about(n, dice.roll(), dice.roll())
+    }
+    let top = std.f32.max(std.f32.max(sum.x, sum.y), sum.z)
+    if top > 5.0 { sum = sum.mul(5.0 / top) }
+    (sum, std.f32.min(other, 5.0), first, false)
+}
+
+const RAYS: u64 = 288
+/// The light on one point that faces `n`.
+fn gather(t: Tree, skin: Vec<u8>, lights: Vec<world.Light>, sky: bool, at: world.P3, n: world.P3, seed: u32, rays: u64) -> Fall {
+    let dice = Dice { s: mixed(seed + 17) }
+    let p = at.add(n.mul(0.005))
+    let sum = world.p3(0.0, 0.0, 0.0)
+    let way = world.p3(0.0, 0.0, 0.0)
+    let bright: f32 = 0.0
+    let other: f32 = 0.0
+    let open: f32 = 0.0
+    let backs: u64 = 0
+    let ra = dice.roll()
+    let rb = dice.roll()
+    for i in 0..rays {
+        let a = std.f32.fract(ra + i.to_f32() * 0.7548777)
+        let b = std.f32.fract(rb + i.to_f32() * 0.5698403)
+        let d = about(n, a, b)
+        let (c, o, far, back) = seen_along(t, skin, lights, sky, p, d, mut dice)
+        if back && far < 1.0 { backs += 1; continue }
+        sum = sum.add(c)
+        other += o
+        let g = grey(c)
+        way = way.add(d.mul(g))
+        bright += g
+        open += world.smooth(0.0, 0.45, far)
+    }
+    let k = 1.0 / std.f32.max((rays - backs).to_f32(), 1.0)
+    sum = sum.mul(k * 3.14159)
+    other *= k * 3.14159
+    way = way.mul(k * 3.14159)
+    bright *= k * 3.14159
+    // and straight from whatever the game does not draw for itself
+    for l in lights {
+        if l.live { continue }
+        let n_ = if l.kind == world.Glow.Pane { 40u64 } else { 10u64 }
+        for _ in 0..n_ {
+            let (e, d) = shone(t, l, p, n, mut dice)
+            let e = e.mul(1.0 / n_.to_f32())
+            if l.set == 1 { other += grey(e) } else { sum = sum.add(e); way = way.add(d.mul(grey(e))); bright += grey(e) }
+        }
+    }
+    Fall { fall: sum, from: if bright > 0.0 { way.mul(1.0 / bright) } else { n }, other, open: if backs * 5 > rays { -1.0 } else { open * k } }
+}
+
+fn spot_of(m: Mesh, i: u64) -> (world.P3, world.P3) { (world.p3(m.pos[i * 3], m.pos[i * 3 + 1], m.pos[i * 3 + 2]), world.p3(m.nrm[i * 3], m.nrm[i * 3 + 1], m.nrm[i * 3 + 2])) }
+
+pub fn lit(t: Tree, m: Mesh, fine: Mesh, room: u64) -> Vec<Fall> needs { std.tasks.Tasks } {
+    let lights = world.lights(room)
+    let sky = room == world.MOUTH || room == world.KITCHEN
+    let all: Vec<u32> = []
+    for i in 0..fine.pos.len() / 3 { all.push(i.to_u32()) }
+    let out = std.tasks.par_map_dynamic(all, 256, { i => let (p, n) = spot_of(fine, i.to_u64()); gather(t, m.skin, lights, sky, p, n, i, RAYS) })
+    // a vertex buried in something else has no light of its own, and borrows its neighbours'
+    for _ in 0..12u64 {
+        let sum = Vec.filled<(world.P3, world.P3, f32, f32, f32)>(out.len(), (world.p3(0.0, 0.0, 0.0), world.p3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0))
+        let bad: u64 = 0
+        for i in 0..fine.idx.len() / 3 { for k in 0..3u64 {
+            let a = fine.idx[i * 3 + k].to_u64()
+            if out[a].open >= 0.0 { continue }
+            bad += 1
+            for j in 1..3u64 {
+                let b = out[fine.idx[i * 3 + (k + j) % 3].to_u64()]
+                if b.open < 0.0 { continue }
+                let s = sum[a]
+                sum[a] = (s.0.add(b.fall), s.1.add(b.from), s.2 + b.other, s.3 + b.open, s.4 + 1.0)
+            }
+        } }
+        if bad == 0 { break }
+        for i in 0..out.len() { let s = sum[i]; if out[i].open < 0.0 && s.4 > 0.0 { let k = 1.0 / s.4; out[i] = Fall { fall: s.0.mul(k), from: s.1.mul(k), other: s.2 * k, open: s.3 * k } } }
+    }
+    for i in 0..out.len() { if out[i].open < 0.0 { out[i] = Fall { fall: world.p3(0.0, 0.0, 0.0), from: world.p3(0.0, 1.0, 0.0), other: 0.0, open: 0.0 } } }
+    out
+}
+
+/// Everywhere there may be an eye, or a light that throws shadows.
+fn eyes(f: Floor, room: u64) -> Vec<world.P3> {
+    let v: Vec<world.P3> = []
+    let dice = Dice { s: 77 }
+    let mine: Vec<u64> = []
+    for i in 0..f.free.len() { if f.free[i] > 0.0 { mine.push(i) } }
+    for k in 0..900u64 {
+        let i = mine[std.num.min((dice.roll() * mine.len().to_f32()).to_u64(), mine.len() - 1)]
+        let up: f32 = if k % 4 == 0 { 1.05 + dice.roll() * 0.6 } else { 1.62 }
+        v.push(world.p3(f.x0 + ((i % f.w).to_f32() + dice.roll()) * CELL, f.high[i] + up, f.z0 + ((i / f.w).to_f32() + dice.roll()) * CELL))
+    }
+    // from the lift, which goes up the front of the cliff
+    if room == world.MOUTH { for _ in 0..260u64 { v.push(world.LIFT.add(world.p3(dice.roll() * 1.8 - 0.9, 1.6 + dice.roll() * 12.6, 0.5 + dice.roll() * 0.9))) } }
+    // the painter's own place, and the way from there into his head
+    for k in 0..90u64 { let q = v[k * 7]; v.push(world.p3(0.0, 1.6, 0.0).lerp(q, dice.roll())); v.push(world.p3(0.0, 1.6 + dice.roll() * 0.3, 0.0)) }
+    for l in world.lights(room) {
+        if !l.live || !l.cast { continue }
+        for _ in 0..70u64 { if l.kind == world.Glow.Sun { let q = v[(dice.roll() * 800.0).to_u64()]; v.push(q.sub(l.aim.mul(40.0))) } else { v.push(l.at) } }
+    }
+    v
+}
+
+/// One byte for every triangle of `some`: whether it can be seen from any of those.
+pub fn seen(t: Tree, some: Mesh, f: Floor, room: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let from = eyes(f, room)
+    let all: Vec<u32> = []
+    for i in 0..some.idx.len() / 3 { all.push(i.to_u32()) }
+    let out = std.tasks.par_map_dynamic(all, 512, { i =>
+        let k = i.to_u64() * 3
+        let a = spot_of(some, some.idx[k].to_u64()).0
+        let b = spot_of(some, some.idx[k + 1].to_u64()).0
+        let c = spot_of(some, some.idx[k + 2].to_u64()).0
+        let u = b.sub(a)
+        let v = c.sub(a)
+        let n = world.p3(u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x)
+        n = n.mul(1.0 / std.f32.max(n.length(), 1.0e-12))
+        let dice = Dice { s: mixed(i + 5) }
+        let found = 0u8
+        let tries: u64 = 0
+        // first from close by, where a small thing in a corner of a large room is seen from if it is seen at all
+        for _ in 0..400u64 {
+            let s = dice.roll()
+            let r = dice.roll()
+            if s + r > 1.0 { s = 1.0 - s; r = 1.0 - r }
+            let p = a.add(u.mul(s)).add(v.mul(r)).add(n.mul(0.002))
+            let x = (p.x - f.x0) / CELL + (dice.roll() - 0.5) * 9.0 / CELL
+            let z = (p.z - f.z0) / CELL + (dice.roll() - 0.5) * 9.0 / CELL
+            if x < 0.0 || z < 0.0 || x >= f.w.to_f32() || z >= f.h.to_f32() { continue }
+            let q = z.to_u64() * f.w + x.to_u64()
+            if q >= f.free.len() || f.free[q] <= 0.0 { continue }
+            let e = world.p3(f.x0 + x * CELL, f.high[q] + 1.40 + dice.roll() * 0.26, f.z0 + z * CELL)
+            let d = e.sub(p)
+            if d.dot(n) <= 0.0 { continue }
+            let l = d.length()
+            if t.cast(p, d.mul(1.0 / l), l, true).tri == MISS { found = 1; break }
+        }
+        if found == 1 { return found }
+        for j in 0..from.len() {
+            // in an order of its own, so that few are needed for what is in plain sight
+            let e = from[(j * 397 + i.to_u64() * 131) % from.len()]
+            let s = dice.roll()
+            let r = dice.roll()
+            if s + r > 1.0 { s = 1.0 - s; r = 1.0 - r }
+            let p = a.add(u.mul(s)).add(v.mul(r)).add(n.mul(0.002))
+            let d = e.sub(p)
+            if d.dot(n) <= 0.0 { continue }
+            tries += 1
+            let l = d.length()
+            if t.cast(p, d.mul(1.0 / l), l, true).tri == MISS { found = 1; break }
+            if tries > 260 { break }
+        }
+        found
+    })
+    out
+}
+
+const SIDES: [world.P3; 6] = [
+    world.P3 { x: 1.0, y: 0.0, z: 0.0 }, world.P3 { x: -1.0, y: 0.0, z: 0.0 }, world.P3 { x: 0.0, y: 1.0, z: 0.0 }
+    world.P3 { x: 0.0, y: -1.0, z: 0.0 }, world.P3 { x: 0.0, y: 0.0, z: 1.0 }, world.P3 { x: 0.0, y: 0.0, z: -1.0 }
+]
+/// The light in the open, on each of six sides, over the floor every half metre and a head above it, and then in the places
+/// where something that moves will be.
+pub fn air(t: Tree, m: Mesh, f: Floor, room: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let lights = world.lights(room)
+    let sky = room == world.MOUTH || room == world.KITCHEN
+    let at: Vec<world.P3> = []
+    let step: u64 = 8
+    let w = f.w / step
+    let h = f.h / step
+    for j in 0..h { for i in 0..w {
+        // over the nearest floor there is
+        let c = (j * step + step / 2) * f.w + i * step + step / 2
+        let y = f.high[c]
+        at.push(world.p3(f.x0 + (i * step + step / 2).to_f32() * CELL, (if f.free[c] > -9.0 && y > -900.0 { y } else { -999.0 }) + 1.35, f.z0 + (j * step + step / 2).to_f32() * CELL))
+    } }
+    for p in world.posed(room) { at.push(p) }
+    let all: Vec<u32> = []
+    for i in 0..at.len() { all.push(i.to_u32()) }
+    let sides = std.tasks.par_map_dynamic(all, 4, { i =>
+        let v: [f32; 24] = [0.0; 24]
+        if at[i.to_u64()].y > -900.0 { for k in 0..6u64 {
+            let g = gather(t, m.skin, lights, sky, at[i.to_u64()], SIDES[k], i * 6 + k.to_u32(), 200)
+            v[k * 4] = g.fall.x
+            v[k * 4 + 1] = g.fall.y
+            v[k * 4 + 2] = g.fall.z
+            v[k * 4 + 3] = g.other
+        } }
+        v
+    })
+    let out: Vec<u8> = []
+    put_int(mut out, w.to_u32())
+    put_int(mut out, h.to_u32())
+    put_int(mut out, (at.len() - w * h).to_u32())
+    put(mut out, CELL * step.to_f32())
+    for v in sides { for x in v { put(mut out, x) } }
+    out
+}
+
+/// The wizard's parts count as one body.
+fn own(p: str) -> str { let him = "robe face hat brows beard sleevel handl staff sleever handr"; if (him.find(p) ?? 999) < 999 { "him" } else { p.clone() } }
+
+/// How open every vertex of the moving things is, among the parts that move together.
+pub fn shade(m: Mesh, parts: Vec<Part>) -> Vec<u8> needs { std.tasks.Tasks } {
+    let out: Vec<u8> = []
+    for p in parts {
+        let one = Mesh { pos: m.pos.clone(), nrm: [] }
+        for q in parts { if own(q.name) == own(p.name) { for i in q.from * 3..(q.from + q.tris) * 3 { one.idx.push(m.idx[i]) } } }
+        let t = plant(one)
+        let all: Vec<u32> = []
+        for i in 0..p.verts { all.push((p.first + i).to_u32()) }
+        let far = if own(p.name) == "him" { 0.35f32 } else if p.name == "hand" { 0.10 } else { 0.40 }
+        for o in std.tasks.par_map_dynamic(all, 256, { i =>
+            let (at, n) = spot_of(m, i.to_u64())
+            let dice = Dice { s: mixed(i) }
+            let open: f32 = 0.0
+            for _ in 0..160u64 { let h = t.cast(at.add(n.mul(0.0015)), about(n, dice.roll(), dice.roll()), far, false); open += if h.tri == MISS { 1.0 } else { world.smooth(0.0, 1.0, h.t / far) } }
+            open / 160.0
+        }) { out.push((world.clamp01(o) * 255.0).to_u8()) }
+    }
+    out
+}

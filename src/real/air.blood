@@ -1,0 +1,500 @@
+/// What hangs in the air of the real place: ice dust, breath, the bolt, and frost across the eye.
+namespace real
+
+@inline
+@overflow(wrap)
+pub fn hash(k: u64) -> f32 {
+    let x = (k * 2654435761 + 1013904223) & 0xffffffff
+    x = ((x ^ (x >> 15)) * 2246822519) & 0xffffffff
+    ((x ^ (x >> 13)) & 0xffff).to_f32() / 65535.0
+}
+
+@inline
+@overflow(wrap)
+fn add(c: u32, r: u32, g: u32, b: u32) -> u32 {
+    let rr = std.num.min((c & 255) + r, 255)
+    let gg = std.num.min(((c >> 8) & 255) + g, 255)
+    let bb = std.num.min(((c >> 16) & 255) + b, 255)
+    0xff000000 | rr | (gg << 8) | (bb << 16)
+}
+
+/// A soft round light, added to the picture where nothing is nearer than `dist`.
+@overflow(wrap)
+pub fn glow(mut out: [u32], far: [f32], wide: u64, high: u64, cx: f32, cy: f32, rad: f32, dist: f32, r: f32, g: f32, b: f32) {
+    let x0 = std.f32.max(cx - rad, 0.0).to_u64()
+    let y0 = std.f32.max(cy - rad, 0.0).to_u64()
+    let x1 = std.num.min(std.f32.max(cx + rad + 1.0, 0.0).to_u64(), wide)
+    let y1 = std.num.min(std.f32.max(cy + rad + 1.0, 0.0).to_u64(), high)
+    let k = 1.0 / (rad * rad)
+    for y in y0..y1 {
+        let dy = y.to_f32() - cy
+        for x in x0..x1 {
+            let dx = x.to_f32() - cx
+            let q = 1.0 - (dx * dx + dy * dy) * k
+            if q <= 0.0 { continue }
+            let i = y * wide + x
+            if far[i] < dist { continue }
+            let a = q * q
+            out[i] = add(out[i], (r * a).to_u32(), (g * a).to_u32(), (b * a).to_u32())
+        }
+    }
+}
+
+/// Motes drifting through a box that follows the eye.
+@overflow(wrap)
+pub fn dust(mut out: [u32], far: [f32], eye: pano.Camera, wide: u64, high: u64, time: f32, count: u64, snow: bool, tint: world.P3) {
+    let span: f32 = 5.0
+    for i in 0..count {
+        let a = hash(i * 3 + 1)
+        let b = hash(i * 5 + 2)
+        let c = hash(i * 7 + 3)
+        let fall = if snow { 0.55 + 0.5 * c } else { 0.03 + 0.05 * c }
+        let x = wrap(a * span + std.f32.sin(time * (0.3 + a * 0.5) + b * 6.0) * 0.25 + (if snow { time * 0.35 } else { time * 0.04 }) - eye.at.x, span)
+        let y = wrap(b * span - time * fall - eye.at.y, span)
+        let z = wrap(c * span + std.f32.cos(time * (0.25 + b * 0.4) + a * 6.0) * 0.25 - eye.at.z, span)
+        let q = eye.project(world.p3(eye.at.x + x, eye.at.y + y, eye.at.z + z))
+        if q.z < 0.35 { continue }
+        let size = std.f32.min((if snow { 0.0075 } else { 0.0042 }) / q.z / eye.sx, 5.0)
+        let fade = std.f32.min((q.z - 0.35) * 1.6, 1.0) * std.f32.max(1.0 - q.z / 2.6, 0.0)
+        if fade <= 0.0 { continue }
+        let tw = 0.55 + 0.45 * std.f32.sin(time * (1.0 + a * 3.0) + c * 20.0)
+        let l = (if snow { 190.0 } else { 120.0 }) * fade * tw
+        glow(mut out, far, wide, high, q.x, q.y, std.f32.max(size, 1.0) + 0.6, q.z, l * tint.x, l * tint.y, l * tint.z)
+    }
+}
+fn wrap(x: f32, span: f32) -> f32 { let t = x / span; (t - std.f32.floor(t) - 0.5) * span }
+
+/// One length of the arc, laid into `heat`. Where lengths meet the hotter wins, so joints and crossings do not show.
+@overflow(wrap)
+fn arc(mut heat: [u8], wide: u64, high: u64, a: world.P3, b: world.P3, w0: f32, w1: f32, l: f32) {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = std.f32.max(dx * dx + dy * dy, 0.01)
+    if len2 > 3.6e7 { return }
+    let pad = std.f32.max(w0, w1) * 5.0
+    let x0 = std.f32.clamp(std.f32.min(a.x, b.x) - pad, 0.0, wide.to_f32()).to_u64()
+    let x1 = std.f32.clamp(std.f32.max(a.x, b.x) + pad, 0.0, wide.to_f32()).to_u64()
+    let y0 = std.f32.clamp(std.f32.min(a.y, b.y) - pad, 0.0, high.to_f32()).to_u64()
+    let y1 = std.f32.clamp(std.f32.max(a.y, b.y) + pad, 0.0, high.to_f32()).to_u64()
+    for y in y0..y1 {
+        let py = y.to_f32() - a.y
+        for x in x0..x1 {
+            let px = x.to_f32() - a.x
+            let t = std.f32.clamp((px * dx + py * dy) / len2, 0.0, 1.0)
+            let ex = px - dx * t
+            let ey = py - dy * t
+            let w = w0 + (w1 - w0) * t
+            let d2 = (ex * ex + ey * ey) / (w * w)
+            if d2 > 25.0 { continue }
+            let v = (l * (1.0 / (1.0 + d2 * 0.9) - 0.042) * 260.0).to_u32().to_u8()
+            let i = y * wide + x
+            if v > heat[i] { heat[i] = v }
+        }
+    }
+}
+
+/// A line that never makes up its mind: 0 at both ends, up to 1 either way between them.
+fn waver(u: f32, k: u64) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 1.0
+    let n: f32 = 4.0
+    for o in 0..3u64 {
+        let x = u * n
+        let i = x.to_u64()
+        let a = hash(k + o * 71 + i * 7)
+        let b = hash(k + o * 71 + i * 7 + 7)
+        sum += (a + (b - a) * (x - i.to_f32()) - 0.5) * amp
+        amp *= 0.55
+        n *= 2.4
+    }
+    sum * std.f32.sqrt(std.f32.max(std.f32.sin(u * std.f32.PI), 0.0))
+}
+
+/// The bolt, `t` seconds after it leaves the scepter: one arc with others breaking away from it, white at the heart.
+@overflow(wrap)
+pub fn bolt(mut out: [u32], mut heat: Vec<u8>, far: [f32], eye: pano.Camera, wide: u64, high: u64, from: world.P3, to: world.P3, t: f32, seed: u64) {
+    let head = world.clamp01(t / 0.12)
+    let l = (if t < 0.40 { 1.0f32 } else { 1.0 - (t - 0.40) / 0.45 }) * (0.82 + 0.18 * hash(seed + 5))
+    if l <= 0.0 { return }
+    if heat.len() != wide * high { heat = Vec.filled<u8>(wide * high, 0) } else { for i in 0..heat.len() { heat[i] = 0 } }
+    let steps: u64 = 28
+    let last = eye.project(from)
+    let last_w: f32 = 1.0
+    let forks = 0u64
+    for i in 0..steps + 1 {
+        // closer together toward the eye, where every one of them is seen larger
+        let v = i.to_f32() / steps.to_f32()
+        let u = 1.0 - (1.0 - v) * std.f32.sqrt(1.0 - v)
+        if u > head { break }
+        let p = world.P3.lerp(from, to, u)
+        let away = world.P3.length(world.P3.sub(p, eye.at))
+        let amp = 0.24 * away
+        let j = world.P3.add(p, world.P3.add(world.P3.mul(eye.right, amp * waver(v, seed)), world.P3.mul(eye.up, amp * 0.7 * waver(v, seed + 900))))
+        let q = eye.project(j)
+        let w = std.f32.clamp(0.011 / std.f32.max(q.z, 0.1) / eye.sx, 1.3, high.to_f32() * 0.017)
+        if i > 0 && q.z > 0.12 && last.z > 0.12 { arc(mut heat, wide, high, last, q, last_w, w, l) }
+        if i % 3 == 2 && i < 25 && q.z > 0.3 {
+            // a fork: it leaves the way the bolt is going and wanders off
+            let turn = (hash(seed + forks * 31 + 3) - 0.5) * 2.6
+            let dx = q.x - last.x + 0.01
+            let dy = q.y - last.y
+            let n = 1.0 / std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.5)
+            let ux = (dx * std.f32.cos(turn) - dy * std.f32.sin(turn)) * n
+            let uy = (dx * std.f32.sin(turn) + dy * std.f32.cos(turn)) * n
+            let long = high.to_f32() * (0.08 + 0.26 * hash(seed + forks * 17 + 9)) * (0.5 + 0.8 * v)
+            let from2 = q
+            let old = w * 0.55
+            for m in 1..7u64 {
+                let r = m.to_f32() / 6.0
+                let o = (hash(seed + forks * 41 + m * 5) - 0.5) * long * 0.34 * r
+                let e = world.p3(q.x + ux * long * r - uy * o, q.y + uy * long * r + ux * o, q.z)
+                let thin = std.f32.max(w * 0.55 * (1.0 - r * 0.85), 0.7)
+                arc(mut heat, wide, high, from2, e, old, thin, l * (0.85 - 0.45 * r))
+                from2 = e
+                old = thin
+            }
+            forks += 1
+        }
+        last = q
+        last_w = w
+    }
+    // cold outside, white at the heart
+    let ramp: Vec<u32> = []
+    for i in 0..256u64 {
+        let h = i.to_f32() / 255.0
+        let r = std.f32.min(h * h * h * 1.7 + h * 0.16, 1.0)
+        let g = std.f32.min(h * std.f32.sqrt(h) * 1.35, 1.0)
+        ramp.push((r * 255.0).to_u32() | ((g * 255.0).to_u32() << 8) | ((std.f32.min(h * 1.7, 1.0) * 255.0).to_u32() << 16))
+    }
+    for i in 0..wide * high {
+        if heat[i] > 2 { let c = ramp[heat[i].to_u64()]; out[i] = add(out[i], c & 255, (c >> 8) & 255, (c >> 16) & 255) }
+    }
+    let s = eye.project(from)
+    if s.z > 0.2 { glow(mut out, far, wide, high, s.x, s.y, 0.42 / s.z / eye.sx, 0.0, 170.0 * l, 190.0 * l, 255.0 * l) }
+    if head >= 1.0 && last.z > 0.12 {
+        let k = l * std.f32.max(1.0 - (t - 0.12) * 1.6, 0.0)
+        glow(mut out, far, wide, high, last.x, last.y, std.f32.min(0.9 / last.z / eye.sx, high.to_f32() * 0.75) * (0.6 + t), 0.0, 140.0 * k, 205.0 * k, 255.0 * k)
+    }
+}
+
+/// Splinters of ice where the bolt broke.
+pub fn splinters(mut out: [u32], far: [f32], eye: pano.Camera, wide: u64, high: u64, at: world.P3, t: f32) {
+    if t <= 0.0 || t > 1.6 { return }
+    for i in 0..90u64 {
+        let a = hash(i * 3) * 6.2832
+        let up = hash(i * 5 + 1) * 2.0 - 0.4
+        let v = 0.8 + 2.6 * hash(i * 7 + 2)
+        let p = world.p3(at.x + std.f32.cos(a) * v * t, at.y + up * v * t - 2.8 * t * t, at.z + std.f32.sin(a) * v * t)
+        let q = eye.project(p)
+        if q.z < 0.3 { continue }
+        let l = 230.0 * (1.0 - t / 1.6)
+        glow(mut out, far, wide, high, q.x, q.y, std.f32.clamp(0.016 / q.z / eye.sx, 1.2, 9.0), q.z - 0.2, l * 0.8, l * 0.95, l)
+    }
+}
+
+/// Water coming down from the roof, and running down what is left of the pillar.
+pub fn drips(mut out: [u32], far: [f32], eye: pano.Camera, wide: u64, high: u64, foot: world.P3, time: f32) {
+    for i in 0..90u64 {
+        let q = std.f32.fract(hash(i * 11) + time * (0.42 + 0.3 * hash(i * 13)))
+        let x = foot.x - 2.5 + 8.5 * hash(i * 17)
+        let z = foot.z - 6.5 + 9.0 * hash(i * 19)
+        let y = 7.0 - q * q * 9.5
+        for j in 0..4u64 {
+            let s = eye.project(world.p3(x, y + j.to_f32() * 0.035 * (1.0 + 3.0 * q), z))
+            if s.z < 0.4 { continue }
+            glow(mut out, far, wide, high, s.x, s.y, std.f32.clamp(0.007 / s.z / eye.sx, 0.9, 3.0), s.z, 70.0, 110.0, 130.0)
+        }
+    }
+    for i in 0..120u64 {
+        let a = hash(i * 3 + 1) * 6.2832
+        let q = std.f32.fract(hash(i * 5 + 2) + time * (0.30 + 0.35 * hash(i * 7)))
+        let r = 0.62 + 0.55 * q + 0.06 * hash(i)
+        let s = eye.project(world.p3(foot.x + std.f32.cos(a) * r, 1.30 - 1.75 * q, foot.z + std.f32.sin(a) * r))
+        if s.z < 0.4 { continue }
+        let l = 0.5 + 0.5 * std.f32.sin(time * 9.0 + i.to_f32())
+        glow(mut out, far, wide, high, s.x, s.y, std.f32.clamp(0.016 / s.z / eye.sx, 1.0, 5.0), s.z - 0.35, 60.0 * l, 120.0 * l, 140.0 * l)
+    }
+}
+
+/// Steam from a small hole: where it leaves and which way it is pushed, how high it gets, how wide it ends, how thick it is,
+/// and the light on it.
+pub struct Breath { from: world.P3, way: world.P3, rise: f32, girth: f32, thick: f32, tint: world.P3 }
+
+/// Lays a breath of steam over the picture, behind whatever is nearer. It is worked out coarsely, and spread smoothly.
+@overflow(wrap)
+pub fn steam(mut out: [u32], far: [f32], eye: pano.Camera, wide: u64, high: u64, b: Breath, time: f32) {
+    let puffs: Vec<(f32, f32, f32, f32)> = []
+    let x0: f32 = 1.0e9
+    let y0: f32 = 1.0e9
+    let x1: f32 = -1.0e9
+    let y1: f32 = -1.0e9
+    let most: f32 = 0.0
+    let dist: f32 = 1.0e9
+    for i in 0..44u64 {
+        let q = std.f32.fract(hash(i * 3 + 1) + time * (0.26 + 0.12 * hash(i * 5 + 2)))
+        let turn = hash(i * 7 + 3) * 6.2832
+        let push = std.f32.sqrt(q)
+        let sway = b.girth * 0.55 * q
+        let p = world.p3(b.from.x + b.way.x * push + std.f32.sin(time * 1.1 + q * 5.0 + turn * 0.25) * sway + std.f32.cos(turn) * sway * 0.6
+            b.from.y + b.way.y * push + b.rise * q * (0.55 + 0.45 * q)
+            b.from.z + b.way.z * push + std.f32.sin(turn) * sway * 0.6)
+        let s = eye.project(p)
+        if s.z < 0.25 { continue }
+        let r = std.f32.min(b.girth * (0.12 + 0.88 * q) / s.z / eye.sx, 260.0)
+        let k = std.f32.min(q * 9.0, 1.0) * (1.0 - q) * (1.0 - q) * b.thick
+        puffs.push((s.x, s.y, r, k))
+        x0 = std.f32.min(x0, s.x - r)
+        y0 = std.f32.min(y0, s.y - r)
+        x1 = std.f32.max(x1, s.x + r)
+        y1 = std.f32.max(y1, s.y + r)
+        most = std.f32.max(most, r)
+        dist = std.f32.min(dist, s.z)
+    }
+    x0 = std.f32.max(x0, 0.0)
+    y0 = std.f32.max(y0, 0.0)
+    x1 = std.f32.min(x1, wide.to_f32() - 1.0)
+    y1 = std.f32.min(y1, high.to_f32() - 1.0)
+    if x1 <= x0 + 1.0 || y1 <= y0 + 1.0 { return }
+    let cell = std.f32.max(most / 18.0, 1.0)
+    let w = ((x1 - x0) / cell).to_u64() + 3
+    let h = ((y1 - y0) / cell).to_u64() + 3
+    let fog: Vec<f32> = Vec.filled<f32>(w * h, 0.0)
+    for (px, py, pr, k) in puffs {
+        let cx = (px - x0) / cell
+        let cy = (py - y0) / cell
+        let r = std.f32.max(pr / cell, 1.2)
+        let k2 = 1.0 / (r * r)
+        for y in std.f32.max(cy - r, 0.0).to_u64()..std.num.min(std.f32.max(cy + r + 1.0, 0.0).to_u64(), h) {
+            for x in std.f32.max(cx - r, 0.0).to_u64()..std.num.min(std.f32.max(cx + r + 1.0, 0.0).to_u64(), w) {
+                let dx = x.to_f32() - cx
+                let dy = y.to_f32() - cy
+                let q = 1.0 - (dx * dx + dy * dy) * k2
+                if q > 0.0 { fog[y * w + x] += q * q * k }
+            }
+        }
+    }
+    // it comes in curls, not in a smooth cloud
+    let fine = cell * 5.0 / most
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x
+            if fog[i] <= 0.0 { continue }
+            let u = x.to_f32() * fine
+            let t = y.to_f32() * fine + time * 1.9
+            fog[i] = fog[i] * std.f32.clamp(1.25 * (0.62 * grain(u, t) + 0.38 * grain(u * 2.3 + 7.0, t * 2.1)) + 0.18, 0.0, 1.4)
+        }
+    }
+    let one = 1.0 / cell
+    for y in y0.to_u64()..y1.to_u64() {
+        let fy = (y.to_f32() - y0) * one
+        let j = std.f32.max(fy, 0.0).to_u64()
+        let v = fy - j.to_f32()
+        for x in x0.to_u64()..x1.to_u64() {
+            let fx = (x.to_f32() - x0) * one
+            let i = std.f32.max(fx, 0.0).to_u64()
+            let u = fx - i.to_f32()
+            let n = j * w + i
+            let d = (fog[n] * (1.0 - u) + fog[n + 1] * u) * (1.0 - v) + (fog[n + w] * (1.0 - u) + fog[n + w + 1] * u) * v
+            if d < 0.004 { continue }
+            let at = y * wide + x
+            if far[at] < dist - 0.12 { continue }
+            let a = d / (1.0 + d)
+            // a little noise before rounding, so that it never shows in rings
+            let e = ((x * 73 + y * 151 + ((x * y) & 31) * 17) & 63).to_f32() / 64.0
+            let c = out[at]
+            let r = (c & 255).to_f32()
+            let g = ((c >> 8) & 255).to_f32()
+            let l = ((c >> 16) & 255).to_f32()
+            let rr = std.f32.clamp(r + std.f32.max(b.tint.x * 255.0 - r, 0.0) * a + e, 0.0, 255.0).to_u32()
+            let gg = std.f32.clamp(g + std.f32.max(b.tint.y * 255.0 - g, 0.0) * a + e, 0.0, 255.0).to_u32()
+            let bb = std.f32.clamp(l + std.f32.max(b.tint.z * 255.0 - l, 0.0) * a + e, 0.0, 255.0).to_u32()
+            out[at] = 0xff000000 | rr | (gg << 8) | (bb << 16)
+        }
+    }
+}
+
+/// Ferns of frost, worked out once. For every point: when a crystal reaches it, how bright that crystal is, and when the
+/// breath between the crystals clouds over. 0 is first and 255 last.
+pub struct Frost { when: Vec<u8> = [], shine: Vec<u8> = [], mist: Vec<u8> = [] }
+const FW: u64 = 800
+const FH: u64 = 450
+
+fn grain(x: f32, y: f32) -> f32 {
+    let xi = std.f32.floor(x)
+    let yi = std.f32.floor(y)
+    let fx = x - xi
+    let fy = y - yi
+    let sx = fx * fx * (3.0 - 2.0 * fx)
+    let sy = fy * fy * (3.0 - 2.0 * fy)
+    let k = (yi.to_i64() * 7919 + xi.to_i64() * 104729 + 9000000).to_u64()
+    let a = hash(k)
+    let b = hash(k + 104729)
+    let c = hash(k + 7919)
+    let d = hash(k + 112648)
+    (a + (b - a) * sx) * (1.0 - sy) + (c + (d - c) * sx) * sy
+}
+
+/// One straight needle of ice, from `a` to `b`, thick `w` where it starts and nothing where it ends.
+@overflow(wrap)
+fn needle(mut f: Frost, ax: f32, ay: f32, bx: f32, by: f32, w: f32, t0: f32, t1: f32, l: f32) {
+    let dx = bx - ax
+    let dy = by - ay
+    let len2 = std.f32.max(dx * dx + dy * dy, 0.01)
+    let pad = w + 1.5
+    let x0 = std.f32.clamp(std.f32.min(ax, bx) - pad, 0.0, FW.to_f32()).to_u64()
+    let x1 = std.f32.clamp(std.f32.max(ax, bx) + pad, 0.0, FW.to_f32()).to_u64()
+    let y0 = std.f32.clamp(std.f32.min(ay, by) - pad, 0.0, FH.to_f32()).to_u64()
+    let y1 = std.f32.clamp(std.f32.max(ay, by) + pad, 0.0, FH.to_f32()).to_u64()
+    for y in y0..y1 {
+        let py = y.to_f32() - ay
+        for x in x0..x1 {
+            let px = x.to_f32() - ax
+            let t = std.f32.clamp((px * dx + py * dy) / len2, 0.0, 1.0)
+            let ex = px - dx * t
+            let ey = py - dy * t
+            let q = std.f32.sqrt(ex * ex + ey * ey) - w * (1.0 - t * 0.8)
+            if q > 1.0 { continue }
+            let v = (l * (if q < 0.0 { 1.0f32 } else { 1.0 - q }) * 255.0).to_u32()
+            let i = y * FW + x
+            if v > f.shine[i].to_u32() {
+                f.shine[i] = v.to_u8()
+                f.when[i] = (std.f32.min(t0 + (t1 - t0) * t, 0.98) * 255.0).to_u32().to_u8()
+            }
+        }
+    }
+}
+
+pub fn Frost.grow(mut f: Frost) {
+    if f.when.len() > 0 { return }
+    f.when = Vec.filled<u8>(FW * FH, 255)
+    f.shine = Vec.filled<u8>(FW * FH, 0)
+    let wide = FW.to_f32()
+    let high = FH.to_f32()
+    for y in 0..FH { for x in 0..FW {
+        let u = (x.to_f32() + 0.5) / wide * 2.0 - 1.0
+        let v = (y.to_f32() + 0.5) / high * 2.0 - 1.0
+        let edge = 1.0 - std.f32.max(std.f32.abs(u), std.f32.abs(v))
+        let n = grain(u * 5.0 + 20.0, v * 3.0 + 20.0) * 0.6 + grain(u * 13.0 + 60.0, v * 8.0 + 60.0) * 0.4
+        f.mist.push((world.clamp01(edge * 0.72 + n * 0.30) * 255.0).to_u8())
+    } }
+    // stems start at the border and lean inward; leaves leave them at sixty degrees, and smaller ones leave those
+    let speed = 1.0 / (high * 0.72)
+    let stems: u64 = 54
+    for i in 0..stems {
+        let r = (i.to_f32() + hash(i * 3 + 1) * 0.9) / stems.to_f32() * (wide + high) * 2.0
+        let (x, y, way) = if r < wide { (r, 0.0f32, 1.5708f32) } else if r < wide + high { (wide, r - wide, 3.1416f32) } else if r < wide * 2.0 + high { (r - wide - high, high, -1.5708f32) } else { (0.0f32, r - wide * 2.0 - high, 0.0f32) }
+        let turn = way + (hash(i * 5 + 2) - 0.5) * 1.5
+        let bend = (hash(i * 7 + 3) - 0.5) * 0.028
+        let size = high * (0.20 + 0.46 * hash(i * 11 + 4) * hash(i * 11 + 5) + 0.10 * hash(i * 13))
+        let born = hash(i * 17 + 6) * 0.16
+        let steps = (size / 7.0).to_u64()
+        for k in 0..steps {
+            let s = k.to_f32() / steps.to_f32()
+            let nx = x + std.f32.cos(turn) * 7.0
+            let ny = y + std.f32.sin(turn) * 7.0
+            let t = born + s * size * speed
+            needle(mut f, x, y, nx, ny, 1.9 * (1.0 - s) + 0.5, t, t + 7.0 * speed, 1.0)
+            for side in 0..2u64 {
+                let h = i * 1009 + k * 31 + side * 7
+                let lean = turn + (if side == 0 { 1.03f32 } else { -1.03f32 }) + (hash(h) - 0.5) * 0.16
+                let long = size * 0.36 * std.f32.sqrt(1.0 - s) * std.f32.min(s * 6.0 + 0.3, 1.0) * (0.55 + 0.45 * hash(h + 1))
+                let cx = std.f32.cos(lean)
+                let cy = std.f32.sin(lean)
+                needle(mut f, x, y, x + cx * long, y + cy * long, 1.0, t, t + long * speed, 0.86)
+                let m: f32 = 7.0
+                while m < long - 3.0 {
+                    let q = m / long
+                    for other in 0..2u64 {
+                        let a = lean + (if other == 0 { 1.03f32 } else { -1.03f32 })
+                        let bit = std.f32.min(long * 0.34 * (1.0 - q) * (0.6 + 0.4 * hash(h + m.to_u64())), 22.0)
+                        let t2 = t + m * speed
+                        needle(mut f, x + cx * m, y + cy * m, x + cx * m + std.f32.cos(a) * bit, y + cy * m + std.f32.sin(a) * bit, 0.55, t2, t2 + bit * speed, 0.66)
+                    }
+                    m += 6.0
+                }
+            }
+            turn += bend + (hash(i * 97 + k) - 0.5) * 0.05
+            x = nx
+            y = ny
+        }
+    }
+}
+
+/// The frost by itself, for the page to draw: how it shines, when it grows, and the mist of it.
+@overflow(wrap)
+pub fn Frost.show(f: Frost, mut out: [u32]) { for i in 0..std.num.min(out.len(), f.when.len()) { out[i] = f.shine[i].to_u32() | (f.when[i].to_u32() << 8) | (f.mist[i].to_u32() << 16) | 0xff000000 } }
+/// Frost over the picture, `k` of the way grown.
+@overflow(wrap)
+pub fn Frost.lay(f: Frost, k: f32, mut out: [u32], wide: u64, high: u64) {
+    if k <= 0.0 || f.when.len() == 0 { return }
+    let line = (k * 1.2 * 65280.0).to_i64()
+    // on a view taller than it is wide the pane is hung the other way up
+    let tall = high > wide
+    let stepx = (if tall { FH - 1 } else { FW - 1 }) * 256 / wide
+    let stepy = (if tall { FW - 1 } else { FH - 1 }) * 256 / high
+    let when: [u8] = f.when.view_of()
+    let shine: [u8] = f.shine.view_of()
+    let mist: [u8] = f.mist.view_of()
+    for y in 0..high {
+        for x in 0..wide {
+            let sx = if tall { y * stepy } else { x * stepx }
+            let sy = if tall { x * stepx } else { y * stepy }
+            let at = (sy >> 8) * FW + (sx >> 8)
+            let fx = sx & 255
+            let fy = sy & 255
+            let w11 = fx * fy
+            let w10 = (fy << 8) - w11
+            let w01 = (fx << 8) - w11
+            let w00 = 65536 + w11 - (fx << 8) - (fy << 8)
+            // the breath: everything a little pale and blue
+            let m = ((mist[at].to_u64() * w00 + mist[at + 1].to_u64() * w01 + mist[at + FW].to_u64() * w10 + mist[at + FW + 1].to_u64() * w11) >> 8).to_i64()
+            let q = std.num.clamp((line - m) * 5 / 512, 0, 158).to_u32()
+            // the crystals, each lit only once it has grown
+            let ice: u64 = 0
+            if (when[at].to_i64() << 8) < line { ice += shine[at].to_u64() * w00 }
+            if (when[at + 1].to_i64() << 8) < line { ice += shine[at + 1].to_u64() * w01 }
+            if (when[at + FW].to_i64() << 8) < line { ice += shine[at + FW].to_u64() * w10 }
+            if (when[at + FW + 1].to_i64() << 8) < line { ice += shine[at + FW + 1].to_u64() * w11 }
+            let i2 = (ice >> 16).to_u32()
+            if q == 0 && i2 == 0 { continue }
+            let tip = line - (when[at].to_i64() << 8)
+            let c2 = if tip < 2600 { 230u32 } else { 196u32 }
+            let g = i2 * c2 >> 8
+            let i = y * wide + x
+            let c = out[i]
+            let r = ((c & 255) * (256 - q) + 112 * q) >> 8
+            let v = (((c >> 8) & 255) * (256 - q) + 158 * q) >> 8
+            let b = (((c >> 16) & 255) * (256 - q) + 190 * q) >> 8
+            out[i] = 0xff000000 | ((r * (256 - g) + 226 * g) >> 8) | (((v * (256 - g) + 242 * g) >> 8) << 8) | (((b * (256 - g) + 250 * g) >> 8) << 16)
+        }
+    }
+}
+
+/// Darkens the corners, lifts or drops the whole picture, and tints a flash over it.
+@overflow(wrap)
+pub fn grade(mut out: [u32], wide: u64, high: u64, bright: f32, flash: f32) {
+    let cx = wide.to_f32() * 0.5
+    let cy = high.to_f32() * 0.5
+    let k = 1.0 / (cx * cx + cy * cy)
+    let fl = (flash * 120.0).to_u32()
+    for y in 0..high {
+        let dy = y.to_f32() - cy
+        let e = dy * dy
+        let x: u64 = 0
+        while x < wide {
+            let dx = x.to_f32() + 4.0 - cx
+            let q = (dx * dx + e) * k
+            let m = (256.0 * bright * (1.0 - 0.42 * q * q)).to_u32()
+            let end = std.num.min(x + 8, wide)
+            while x < end {
+                let i = y * wide + x
+                let c = out[i]
+                let lo = ((c & 0x00ff00ff) * m) >> 8
+                let hi = ((c >> 8) & 0xff) * m
+                out[i] = 0xff000000 | (lo & 0x00ff00ff) | (hi & 0x0000ff00)
+                if fl > 0 { out[i] = add(out[i], fl, (fl * 5) >> 3, fl) }
+                x += 1
+            }
+        }
+    }
+}
