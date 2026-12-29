@@ -127,3 +127,7 @@ node tools/outlook.mjs                                             # what lies b
 node tools/hand.mjs && node tools/hand.mjs steel                   # the hand with the pod, and the one with the sword
 node tools/reels.mjs shoot && node tools/reels.mjs live && node tools/reels.mjs cut   # the films
 ```
+
+## License
+
+Copyright 2026 Johnny Greco. Licensed under the [Apache License 2.0](LICENSE).
