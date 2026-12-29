@@ -97,7 +97,7 @@ stand.
 
 ## Build
 
-Needs Blood 0.0.25, LLVM 21 with `lld` for the WebAssembly target, Node 22, Python 3 and `ffmpeg`; Chrome for the checks, and
+Needs Blood 0.0.26, LLVM 21 with `lld` for the WebAssembly target, Node 22, Python 3 and `ffmpeg`; Chrome for the checks, and
 `zig` if a Mac is to make the Linux programs.
 
 ```sh

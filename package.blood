@@ -3,7 +3,7 @@ Package {
     name: "evil"
     src: "src"
     entry: "evil.root"
-    toolchain: "0.0.25"
+    toolchain: "0.0.26"
     caps: [.Fs, .Env, .Stdio, .Scheduler, .Clock, .Process]
     deps: [Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }, Dep { name: "image", source: .Blood }]
     ffi: Ffi { symbols: ["ew_*"] }
