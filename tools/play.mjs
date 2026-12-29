@@ -1,5 +1,6 @@
 // Plays the game to its ends in a headless browser with no GPU, in both views, and says what happened.
 //   node tools/play.mjs [OUT]           pictures go to OUT if it is given
+//   AT=https://somewhere/ plays the copy that is there, and not the one in web/; ONLY=short plays only the runs so named
 import { existsSync, mkdirSync } from "node:fs";
 import { open } from "./browser.mjs";
 import { nap } from "./shared.mjs";
@@ -115,7 +116,7 @@ async function run(r) {
         i = 0;
         continue;
       } // a page of story, turned with a key
-      if (r.real && i > 2 && !s[10] && i < 60 && (await p.eval(`lab.sheets()[${s[5]}]?.length > 0`))) {
+      if (r.real && i > 2 && !s[10] && i < 60 && (await p.eval(`!lab.sheets() || lab.sheets()[${s[5]}]?.length > 0`))) {
         await nap(25);
         continue;
       }

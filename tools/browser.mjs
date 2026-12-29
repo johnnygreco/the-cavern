@@ -66,7 +66,7 @@ function browser(whole) {
 }
 export async function open(
   path = "",
-  { wide = 1440, high = 900, ratio = 1, mobile = false, url, gpu = false, paced = false } = {}
+  { wide = 1440, high = 900, ratio = 1, mobile = false, url = process.env.AT, gpu = false, paced = false } = {}
 ) {
   const home = mkdtempSync(join(tmpdir(), "cavern-")),
     server = url ? { url, stop() {} } : await serve();

@@ -107,6 +107,7 @@ tools/wasm.sh && cp build/cavern.wasm web/      # the game for the page
 blood build term.main --release -o build/cavern # the game for the terminal
 node tools/dist.mjs                             # everything in dist/
 tools/check.sh                                  # all the checks: the story, both endings in both views, sound, the terminal
+AT=https://your.site/cavern/ node tools/play.mjs # the same games, played on the copy you have put online
 node tools/monkey.mjs 4 500                     # somebody who types and clicks at random, to see if anything breaks
 node tools/feel.mjs                             # how smooth it is on this machine, with nothing else running
 ```
