@@ -133,4 +133,4 @@ node tools/reels.mjs shoot && node tools/reels.mjs live && node tools/reels.mjs 
 
 ## License
 
-Copyright 2026 Johnny Greco. Licensed under the [Apache License 2.0](LICENSE).
+Licensed under the [Apache License 2.0](LICENSE).
