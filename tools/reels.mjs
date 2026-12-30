@@ -1,12 +1,12 @@
-// Shoots the films and cuts them. Safe to stop and start again: finished pieces are kept.
+// Shoots the films and cuts them. Safe to stop and start again: finished pieces are kept, unless their sources have changed.
 //   node tools/reels.mjs test TAKE[,TAKE] SECONDS[,SECONDS]     a few small frames, into build/reels/test
 //   node tools/reels.mjs shoot [TAKE,TAKE...]                   every frame of the takes Bloodshot shoots
 //   node tools/reels.mjs live [TAKE,TAKE...]                    every frame of the takes played in the game itself
 //   node tools/reels.mjs cut [FILM,FILM...]                     join them, and write web/films/*.mp4
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { f16, ffmpeg, nap, pack, range, root, shot, stills } from "./shared.mjs";
+import { f16, ffmpeg, filmed, nap, pack, range, root, shot, stills } from "./shared.mjs";
 import { CARVE } from "./shoot.mjs";
 const made = join(root, "build/reels"),
   RATE = 24,
@@ -19,6 +19,8 @@ const FROM = { 9: 82 };
 // the valley, and what happens at home, are the very places he walks about in: these are pictures of those
 const HOME = [1, 3, 7, 9, 10],
   AT = t => (t === 1 || t === 10 ? 1 : 0);
+// how many pictures go by before a take played in the game begins, while its room is fetched
+const WAIT = 240;
 const GAIN = { 2: 1.15, 4: 1, 5: 1, 6: 1, 8: 1.05 };
 // how many frames are shot in one go: the scene has to be built anew each time, and the cavern takes its time over that
 const RUN = t => (t === 6 ? 80 : 120),
@@ -59,8 +61,15 @@ if (mode === "test") {
     console.log(`take ${take}: ${((Date.now() - t) / 1000).toFixed(1)}s`);
   }
 } else if (mode === "shoot") {
+  const now = filmed();
   for (const take of (a ?? "2,8,4,5,6").split(",").map(Number)) {
-    mkdirSync(dir(take), { recursive: true });
+    const from = join(made, "hd", `${take}.from`),
+      as = `${now} ${JSON.stringify([WIDE, HIGH, GAIN[take], CARVE[ROOM[take]] ?? 1, frames(take)])}\n`;
+    if (!existsSync(from) || readFileSync(from, "utf8") !== as) {
+      rmSync(dir(take), { recursive: true, force: true });
+      mkdirSync(dir(take), { recursive: true });
+      writeFileSync(from, as);
+    }
     const n = frames(take);
     for (let k = 0; k * RUN(take) < n; k++) {
       const list = range(k * RUN(take), Math.min(n, (k + 1) * RUN(take))).filter(
@@ -92,29 +101,34 @@ if (mode === "test") {
   }
   console.log("films shot");
 } else if (mode === "live") {
-  const { open } = await import("./browser.mjs"),
-    page = await open("?steps&quiet&size=0", { wide: WIDE, high: HIGH, ratio: 1, gpu: true });
-  await page.until("!!globalThis.lab", 20000);
+  const { afresh, open } = await import("./browser.mjs");
   for (const take of (a ?? HOME.join()).split(",").map(Number)) {
+    // a page of its own for each: what one take leaves behind would show in the next
+    const page = await open("?steps&quiet&size=0", { wide: WIDE, high: HIGH, ratio: 1, gpu: true });
+    await page.until("!!globalThis.lab?.stage()", 20000);
     mkdirSync(dir(take), { recursive: true });
-    // not before the room is there to be seen
     await page.eval(
       `lab.key(1001); lab.step(3); lab.film(); lab.step(3); lab.w.ew_visit(lab.game, ${AT(take)}, 0, 0, 0, 0); lab.step(3)`
     );
-    for (let i = 0; ; i++) {
+    // Not before the room is there to be seen. The clock runs on while it is waited for, and the flames and the grain go by that,
+    // so it is always as many pictures, however long the room took
+    let ready = false;
+    for (let i = 0; i < WAIT; i++) {
       await page.eval(`lab.rehearse(${take},0)`);
-      if (i > 20 && (await page.eval(`lab.stage()?.live.has(${AT(take)}) && lab.state()[10] === 1`))) break;
-      if (i > 600) throw new Error(`take ${take}: the room never came`);
-      await nap(50);
+      ready ||= i > 20 && (await page.eval(`lab.stage().live.has(${AT(take)}) && lab.stage().pictures && !lab.stage().work.length && lab.state()[10] === 1`));
+      await nap(ready ? 0 : 100);
     }
+    if (!ready) throw new Error(`take ${take}: the room never came`);
+    await page.eval(afresh(AT(take)));
+    for (let i = 0; i < 30; i++) await page.eval(`lab.rehearse(${take},0)`);
     for (let f = 0; f < frames(take); f++) {
       await page.eval(`lab.rehearse(${take},${f / RATE})`);
       await page.shot(join(dir(take), name(f)));
     }
     console.log(`take ${take}: ${frames(take)} frames`);
+    if (page.logs.length) console.log(page.logs.slice(0, 5).join("\n"));
+    await page.close();
   }
-  if (page.logs.length) console.log(page.logs.slice(0, 5).join("\n"));
-  await page.close();
 } else if (mode === "cut") {
   mkdirSync(join(root, "web/films"), { recursive: true });
   for (const film of a?.split(",") ?? Object.keys(FILMS)) {

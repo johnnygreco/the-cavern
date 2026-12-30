@@ -11,6 +11,8 @@ node tools/hear.mjs > "$log/6" 2>&1 & e=$!
 for p in $a $b $c $d $e; do wait "$p" || bad=1; done
 node tools/play.mjs > "$log/3" 2>&1 || bad=1
 grep -q "left with 0 " "$log/4" || bad=1
-for f in 1 2 3 4 5 6; do tail -14 "$log/$f"; done
+# the world is compiled a second time, by the older Blood that Bloodshot brings: that has to go on working too
+if [ -d .vendor/bloodshot ]; then tools/film.sh; else echo "the film program: skipped, tools/setup.sh has not been run"; fi > "$log/7" 2>&1 || bad=1
+for f in 1 2 3 4 5 6 7; do tail -14 "$log/$f"; done
 rm -r "$log"; [ $bad = 0 ] && echo "all good" || echo "something is wrong"
 exit $bad

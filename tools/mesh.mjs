@@ -1,7 +1,7 @@
 // Turns the exported geometry (tools/geometry.sh) into meshes for the light baker: one file per room with everything that
 // never moves, and one with everything that does.
 //   node tools/mesh.mjs r0 r1 ... props
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { MeshoptSimplifier as S } from "../.vendor/meshopt/package/meshopt_simplifier.js";
 import { valley, mill } from "./valley.mjs";
@@ -357,6 +357,7 @@ const ROOMS = {
   r5: { room: 5, skins: ["ICE"], off: 0.003 }
 };
 const path = f => new URL(`../build/live/${f}`, import.meta.url).pathname;
+mkdirSync(path(""), { recursive: true });
 function write(file, parts) {
   const head = Buffer.alloc(8 + parts.length * 32);
   head.write("MESH");

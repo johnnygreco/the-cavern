@@ -1,9 +1,10 @@
 // Renders every panorama, light layer and performance picture the game needs. Safe to stop and start again.
+// What was shot from other sources than there are now is shot anew: every folder of pictures says, in `from`, what it was shot from.
 //   node tools/shoot.mjs [worker] [workers]
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { range, root, shot, stills } from "./shared.mjs";
+import { filmed, range, root, shot, stills } from "./shared.mjs";
 // first stands, walk steps, and stands added later, per room: keep in step with src/world/places.blood
 export const ROOMS = [
   { name: "kitchen", stands: 2, ways: 0, more: 6, flare: true },
@@ -17,6 +18,9 @@ export const MORE = 768,
   DIM = 384;
 /// The tunnel is long, and the cavern has its passage: at full detail their ice would not fit the carving grid.
 export const CARVE = { 2: 0.8, 5: 0.95 };
+/// Two broken spires were put into the cavern later, to hide behind. The places it is photographed from were picked before that, and
+/// some are right where the spires are now: there would be nothing to see but ice. So the photographs do without them.
+const COVER = { 5: 0 };
 const faces = posts => posts.flatMap(p => range(0, 6).map(f => p * 6 + f));
 const jobs = [];
 const job = (id, room, layer, size, spp, frames, act = -1, gone = 0, fov = 92) =>
@@ -103,14 +107,22 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [me, of] = [Number(process.argv[2] ?? 0), Number(process.argv[3] ?? 1)];
   mkdirSync(join(shot, "target/shoot"), { recursive: true });
   mkdirSync(join(root, "build/shoot"), { recursive: true });
+  const now = filmed();
   for (const [i, j] of jobs.entries()) {
     if (i % of !== me) continue;
-    const done = join(root, "build/shoot", `${j.id}.done`);
+    const done = join(root, "build/shoot", `${j.id}.done`),
+      home = join(shot, `target/shoot/${j.id}`),
+      out = `target/shoot/${j.id}.new`,
+      late = join(shot, out),
+      from = join(home, "from"),
+      made = `${now} ${JSON.stringify({ ...j, carve: CARVE[j.room] ?? 1, cover: COVER[j.room] })}\n`;
+    if (!existsSync(from) || readFileSync(from, "utf8") !== made) {
+      for (const old of [done, home, late]) rmSync(old, { recursive: true, force: true });
+      mkdirSync(home, { recursive: true });
+      writeFileSync(from, made);
+    }
     if (existsSync(done)) continue;
     // keep what an interrupted run finished, except its last picture, which may be half written
-    const home = join(shot, `target/shoot/${j.id}`),
-      out = `target/shoot/${j.id}.new`,
-      late = join(shot, out);
     const shots = () =>
       readdirSync(late)
         .filter(f => f.endsWith(".exr"))
@@ -131,10 +143,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const left = j.frames.filter(f => !existsSync(join(home, `f${f}.exr`))),
       { room, layer, act, spp, gone, fov } = j,
       carve = CARVE[room] ?? 1,
+      cover = COVER[room] ?? 1,
       t = Date.now();
     try {
       if (left.length)
-        await stills(out, left, `${j.size}x${j.size}`, { room, layer, act, spp, gone, fov, carve }, { depth: true });
+        await stills(out, left, `${j.size}x${j.size}`, { room, layer, act, spp, gone, fov, carve, cover }, { depth: true });
     } catch (e) {
       console.log(`FAILED ${j.id}\n${e.message}`);
       process.exitCode = 1;

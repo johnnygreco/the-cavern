@@ -89,7 +89,8 @@ web/         the page; live.js and shaders.js draw what Blood tells them to, and
 tools/       builds and checks the game, and makes its meshes, photographs and films
 ```
 
-The rooms were modelled for [Bloodshot](https://github.com/anomalyco/bloodshot), which also shot the films. For the game their
+The rooms were modelled for [Bloodshot](https://github.com/anomalyco/bloodshot), which also shot the films in the mine; those of the valley and
+the kitchen are played in the game itself. For the game their
 meshes are thinned, and light is followed through them, bounce by bounce, until every corner knows how bright it is. What
 moves, the lift included, is lit as it goes: the pod in his hand, the scepter, the candle, and the shadows they throw. The photographs for machines
 without a graphics chip are Bloodshot's as well.
@@ -116,20 +117,19 @@ Some of the tools show rather than check. `node tools/tour.mjs OUT "take pod; !t
 page, `node tools/terminal.mjs OUT 120x40 "wait 2; key tab; shot name"` does the same for the terminal, `node tools/slow.mjs` measures the
 view from photographs on a slowed processor, and `node tools/listen.mjs [NAME]` writes every sound to `build/sound` and measures it.
 
-The rooms, their light and the films are already in `web/assets` and `web/films`. Making them again takes a Mac with a GPU and an evening:
+The rooms, their light and the films are already in `web/assets` and `web/films`. Making them again takes a Mac with Apple silicon,
+about 10 GB of disk and an evening:
 
 ```sh
-# Bloodshot goes in .vendor/bloodshot, and npm's meshoptimizer 1.3.0 in .vendor/meshopt/package
-blood build bake.main --release -o build/bake && blood build pack.main --release -o build/pack
-tools/film.sh && tools/geometry.sh                                 # the scenes, and their shapes as triangles
-node tools/mesh.mjs r0 r1 r2 r3 r4 r5 outside vale props           # thins them, adds the valley and the lift, and lights them
-node tools/ice.mjs                                                 # the surface of the ice
-node tools/live.mjs r0 r1 r2 r3 r4 r5 outside vale props textures  # packs all that for the game
-node tools/shoot.mjs && node tools/pack.mjs                        # the photographs
-node tools/outlook.mjs                                             # what lies beyond the window and the ledge, put into them
-node tools/hand.mjs && node tools/hand.mjs steel                   # the hand with the pod, and the one with the sword
-node tools/reels.mjs shoot && node tools/reels.mjs live && node tools/reels.mjs cut   # the films
+tools/setup.sh    # fetches Bloodshot, its compiler and denoiser, and meshoptimizer, each at a fixed version, and checks the rest
+tools/remake.sh   # makes everything again; or only some of it: tools/remake.sh live, photos or films
+git status web    # nothing, if it all came out the same
 ```
+
+`tools/pins.sh` says which versions those are. Bloodshot comes with a Blood of its own, older than the one the game is built with, and
+the two do not get in each other's way; but `src/world` is compiled by both, so it has to suit both, and `tools/check.sh` sees to that.
+Every picture is drawn the same each time. The pictures and films remember which sources they were made from, and are made
+anew when those change. `tools/remake.sh` lists the single steps, for when only one of them is wanted.
 
 ## License
 

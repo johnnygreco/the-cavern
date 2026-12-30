@@ -2,6 +2,7 @@
 # geometry.sh : every room and figure as triangles, from the same source the films are shot from, into build/glb
 #   tools/geometry.sh [NAME --set room=N ...]      only that one; `at=f2 tools/geometry.sh ...` for another frame than the first
 cd "$(dirname "$0")/../.vendor/bloodshot" || exit 1
+[ "$(node ../../tools/shared.mjs sources)" = "$(cat target/evil.from 2>/dev/null)" ] || { echo "the film program is older than its sources: tools/film.sh" >&2; exit 1; }
 out=../../build/glb; mkdir -p "$out"; bad=0
 one() { n=$1; shift; ./target/evil --export-glb "$out/$n.glb" --at "${at:-f0}" --set layer=0 "$@" >"$out/$n.log" 2>&1 || { echo "$n failed"; tail -3 "$out/$n.log"; bad=1; }; }
 if [ $# -gt 0 ]; then one "$@"; exit $bad; fi

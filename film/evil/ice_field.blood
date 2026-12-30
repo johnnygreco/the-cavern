@@ -2,7 +2,11 @@
 namespace bloodshot.evil
 
 @derive(Copy)
-pub struct CavernIce { pub seed: u32 }
+pub struct CavernIce {
+    pub seed: u32
+    /// Whether the two broken spires he can hide behind are there.
+    pub cover: bool = true
+}
 
 priv fn smin(a: f32, b: f32, k: f32) -> f32 {
     let h = std.f32.max(k - std.f32.abs(a - b), 0.0) / k
@@ -58,7 +62,7 @@ priv fn hash(i: f32) -> f32 {
     s - std.f32.floor(s)
 }
 
-priv fn painted(p: bloodshot.V3) -> f32 {
+priv fn painted(p: bloodshot.V3, cover: bool) -> f32 {
     let best: f32 = 100.0
     for i in 0..world.CAVERN_SPIKES.len() {
         let s = world.CAVERN_SPIKES[i]
@@ -79,7 +83,7 @@ priv fn painted(p: bloodshot.V3) -> f32 {
         let foot = world.p3(tip.x + lean * std.f32.min(full / tall, 1.5), gy, 0.0 - s.depth)
         best = smin(best, spire(p, foot, tip, radius, i.to_f32() * 2.3), 0.22)
     }
-    for i in 0..world.STUMPS.len() {
+    for i in 0..(if cover { world.STUMPS.len() } else { 0 }) {
         let (foot, wide, top) = world.STUMPS[i]
         if std.f32.abs(p.x - foot.x) > 3.0 || std.f32.abs(p.z - foot.z) > 3.0 { continue }
         let k = i.to_f32() * 3.1 + 41.0
@@ -165,7 +169,7 @@ impl bloodshot.SdfField for CavernIce {
         let wx = (p.x - 1.4) / 13.6
         let wz = (p.z + 8.4) / 14.6
         let wall = (1.0 - std.f32.sqrt(wx * wx + wz * wz)) * 11.0
-        let d = smin(floor, painted(p), 0.30)
+        let d = smin(floor, painted(p, f.cover), 0.30)
         d = smin(d, unseen(p), 0.30)
         d = smin(d, pillar(p), 0.10)
         d = smin(d, smin(roof, wall, 1.6), 0.8)

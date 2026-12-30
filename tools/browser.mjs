@@ -53,7 +53,7 @@ function serve() {
   });
 }
 /// The browser to use. The whole one keeps time the way a real window does; the small one only draws pages, and starts sooner.
-function browser(whole) {
+export function browser(whole) {
   if (process.env.CHROME) return process.env.CHROME;
   const cache = join(homedir(), "Library/Caches/ms-playwright"),
     there = existsSync(cache) ? readdirSync(cache).sort().reverse() : [],
@@ -64,6 +64,12 @@ function browser(whole) {
   const mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
   return existsSync(mac) ? mac : "google-chrome";
 }
+/// To run in the page, before pictures that have to come out the same every time, and after as many steps of the clock every time.
+/// The mirrors hold the lamps as they burned when the room arrived, whenever that was: once more, now. And each picture leans on
+/// the ones before it: begin again from none. Give it some steps to settle afterwards.
+export const afresh = room =>
+  `{ const s = lab.stage(), { live } = s; for (const _ of live.settling(live.rooms.get(${room}).done, s.lamps(${room})));
+     Object.assign(live.T, { n: 0, fresh: true, metered: false }); }`;
 export async function open(
   path = "",
   { wide = 1440, high = 900, ratio = 1, mobile = false, url = process.env.AT, gpu = false, paced = false } = {}

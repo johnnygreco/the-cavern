@@ -5,7 +5,7 @@ priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
 priv fn q(p: world.P3) -> bloodshot.V3 { bloodshot.v3(p.x, p.y, p.z) }
 
 @derive(Copy)
-pub struct Setup { pub reel: i64, pub room: i64, pub layer: i64, pub act: i64, pub spp: i64, pub fov: f32, pub fine: f32, pub carve: f32, pub gone: i64 }
+pub struct Setup { pub reel: i64, pub room: i64, pub layer: i64, pub act: i64, pub spp: i64, pub fov: f32, pub fine: f32, pub carve: f32, pub gone: i64, pub cover: i64 }
 
 pub struct Studio {
     priv setup: Setup
@@ -388,12 +388,13 @@ priv fn controls(mut p: bloodshot.FilmParams) -> Setup fails { bloodshot.Error }
         spp: p.integer(bloodshot.IntParam { name: "spp", initial: 48, min: 1, max: 1024, help: "Samples" })?
         fov: p.float(bloodshot.FloatParam { name: "fov", domain: .Look, initial: 92.0, min: 20.0, max: 120.0, help: "Face field of view" })?.to_f32()
         fine: p.float(bloodshot.FloatParam { name: "fine", domain: .Look, initial: 1.0, min: 0.2, max: 2.0, help: "Figure detail" })?.to_f32()
+        cover: p.integer(bloodshot.IntParam { name: "cover", initial: 1, min: 0, max: 1, help: "The two broken spires in the cavern. The photographs are taken from places picked before they stood there" })?
         carve: p.float(bloodshot.FloatParam { name: "carve", domain: .Look, initial: 1.0, min: 0.2, max: 1.2, help: "Room detail" })?.to_f32()
     }
 }
 
-priv fn carve(fine: f32) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
-    let field = CavernIce { seed: 17u32 }
+priv fn carve(fine: f32, cover: bool) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let field = CavernIce { seed: 17u32, cover }
     let grid = bloodshot.SdfGrid {
         min: bloodshot.v3(-13.0, -5.2, -23.2), max: bloodshot.v3(19.1, 9.6, 6.6), nx: (1070.0 * fine).to_u32(), ny: (496.0 * fine).to_u32(), nz: (992.0 * fine).to_u32(), lipschitz: STEEP
     }
@@ -405,7 +406,7 @@ priv fn build(s: Setup) -> bloodshot.Scene<Studio> needs { std.tasks.Tasks } fai
     let g = bloodshot.Geometry3D {}
     let kit = make_kit(mut g)?
     let room = room_of(s)
-    let pieces: Vec<Piece> = if room == HAND { [] } else if room == world.CAVERN { [Piece { mesh: g.add(move carve(s.carve)?), skin: ICE }] } else { furnish(mut g, room, s.carve)? }
+    let pieces: Vec<Piece> = if room == HAND { [] } else if room == world.CAVERN { [Piece { mesh: g.add(move carve(s.carve, s.cover > 0)?), skin: ICE }] } else { furnish(mut g, room, s.carve)? }
     let cast: Option<Cast> = if room == world.CAVERN { .Some(make_cast(mut g, s.fine)?) } else { .None }
     let gear_: Option<Gear> = if room == world.GATE { .Some(gear(mut g, s.fine)?) } else { .None }
     let skins: Vec<bloodshot.Material3D> = []

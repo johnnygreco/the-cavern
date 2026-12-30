@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { open } from "./browser.mjs";
+import { afresh, open } from "./browser.mjs";
 import { half, jpeg, nap, root, shot } from "./shared.mjs";
 const plates = join(shot, "target/shoot"),
   tmp = join(root, "build/outlook");
@@ -96,18 +96,24 @@ const dye = d => {
   }
 };
 const p = await open("?steps&quiet&size=0", { wide: WIDE, high: HIGH, ratio: 1, gpu: true });
-await p.until("!!globalThis.lab", 20000);
-const until = async js => {
-  for (let i = 0; i < 400 && !(await p.eval(js)); i++) {
+await p.until("!!globalThis.lab?.stage()", 20000);
+// until a room is there, and has faded in. The sky and the snow go by the clock, so that is always as many steps, however long it took
+const until = async (js, room) => {
+  let ready = false;
+  for (let i = 0; i < 300; i++) {
     await p.eval("lab.step(10)");
-    await nap(30);
+    ready ||= await p.eval(`${js} && !lab.stage().work.length`);
+    await nap(ready ? 0 : 50);
   }
+  if (!ready) throw new Error(`room ${room} never came`);
+  await p.eval(afresh(room));
+  await p.eval("lab.step(600)");
 };
 await p.eval("lab.key(1001); lab.step(5)");
 await p.eval("lab.film()");
 await p.eval("lab.step(60)");
 if ((await p.eval("lab.state()[4]")) < 1) await p.eval("lab.key(1007)");
-await until("lab.state()[4] === 1 && lab.stage().live.has(0)");
+await until("lab.state()[4] === 1 && lab.stage().live.has(0)", 0);
 await p.eval(
   "document.head.insertAdjacentHTML('beforeend','<style>#hud,#tty,#cap,#card,#shade{visibility:hidden!important}</style>')"
 );
@@ -121,23 +127,7 @@ for (const [room, list] of [
   if (process.argv[2] && +process.argv[2] !== room) continue;
   if (room) {
     await p.eval(`lab.w.ew_visit(lab.game, ${room}, 0, 0, 0, 0)`);
-    await until(`lab.state()[5] === ${room} && lab.stage().live.has(${room})`);
-    await p.eval("lab.step(120)");
-  }
-  // a room fades in: its first photograph waits until they are all equally bright
-  const bright = async () => {
-    const f = join(tmp, "wait.png");
-    await p.shot(f);
-    const px = pixels(f);
-    let s = 0;
-    for (let i = 0; i < px.length; i += 97) s += px[i];
-    return s / (px.length / 97);
-  };
-  for (let i = 0, last = -1, still = 0; i < 40 && still < 3; i++) {
-    const now = await bright();
-    still = Math.abs(now - last) < 0.15 ? still + 1 : 0;
-    last = now;
-    await p.eval("lab.step(60)");
+    await until(`lab.state()[5] === ${room} && lab.stage().live.has(${room})`, room);
   }
   for (const {
     post,

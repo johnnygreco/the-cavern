@@ -1,6 +1,6 @@
 // Packs whatever has been rendered into web/assets: one JPEG and one depth map per place, its lamp light, and sheets of moments.
-//   node tools/pack.mjs [room ...]      only packs what is missing or older than its renders
-import { chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync, readFileSync } from "node:fs";
+//   node tools/pack.mjs [room ...]      all of them, or only those rooms, always anew: how old a file is says nothing once git has touched it
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { join } from "node:path";
 import { f16, jpeg, pack, range, root, shot } from "./shared.mjs";
@@ -10,9 +10,7 @@ const plates = join(shot, "target/shoot"),
   tmp = join(root, "build/pack.tmp");
 const only = process.argv.slice(2).map(Number);
 mkdirSync(tmp, { recursive: true });
-mkdirSync(join(root, "build/count"), { recursive: true });
 const done = id => existsSync(join(root, "build/shoot", `${id}.done`));
-const stale = (out, ...src) => !existsSync(out) || src.some(s => statSync(out).mtimeMs < statSync(s).mtimeMs);
 const FOV = 92;
 // how far each room's film is pushed in the lab: kitchen, mouth, tunnel, gate, furnace, cavern
 const GAIN = [1.7, 1.3, 1.15, 1, 1, 1];
@@ -35,7 +33,7 @@ async function post(r, room, p) {
     home = bare && stand ? join(plates, "5_bare") : src;
   const colour = six.map(f => join(home, `f${p * 6 + f}.exr`)),
     depth = six.map(f => join(home, "aov", `f${p * 6 + f + 11}_depth.exr`));
-  if (stale(join(dir, `${p}.jpg`), ...colour)) {
+  {
     const c = await Promise.all(six.map(f => f16(colour[f], `${t}c${f}.f16`)));
     await pack(`color:${GAIN[r]}`, n, FOV, `${t}c.rgb`, ...c);
     await jpeg("rgb24", n * 3, n * 2, `${t}c.rgb`, join(dir, `${p}.jpg`), fine);
@@ -51,7 +49,7 @@ async function post(r, room, p) {
     six.map(f =>
       join(plates, r === 5 && f === 5 && done(`5_bare${l}`) ? `5_bare${l}` : `${r}_${l}`, `f${p * 6 + f}.exr`)
     );
-  if (layers.length && stale(join(dir, `${p}l.jpg`), ...layers.flatMap(lamp6))) {
+  if (layers.length) {
     const parts = [];
     for (const l of layers) {
       const c = await Promise.all(lamp6(l).map((q, f) => f16(q, `${t}${l}${f}.f16`)));
@@ -88,9 +86,7 @@ async function post(r, room, p) {
       down = Math.ceil(all.length / across),
       out = join(dir, `${p}${name}.jpg`),
       plate = ([id, m]) => join(plates, id, `f${p * 100 + m}.exr`);
-    const tally = join(root, "build/count", `${r}_${p}${name}`),
-      was = existsSync(tally) ? +readFileSync(tally) : 0;
-    if (was !== all.length || all.some(a => stale(out, plate(a)))) {
+    {
       const bytes = fmt === "gray" ? 1 : 3,
         sum = Buffer.alloc(size * size * bytes * all.length);
       for (let k = 0; k < all.length; k += 6)
@@ -108,7 +104,6 @@ async function post(r, room, p) {
         pix = fmt === "gray" ? "gray" : "yuvj420p";
       await jpeg(fmt, size, size, `${t}${name}.raw`, out, q, pix, "-vf", tiles, "-frames:v", 1);
       rmSync(`${t}${name}.raw`);
-      writeFileSync(tally, String(all.length));
     }
     return { x, y, w, h, count: all.length, across, first: r === 5 ? all[0][1] : 0 };
   };
@@ -124,9 +119,8 @@ async function post(r, room, p) {
     const behind = long ? join(plates, "5_barelong/aov/f311_depth.exr") : depth[5],
       size = long ? MORE : n,
       lens = long ? Math.tan((13 * Math.PI) / 180) : 1;
-    const out = join(dir, `${p}c.jpg`),
-      note = join(root, "build/count", `5_${p}c`);
-    if (!existsSync(note) || stale(out, behind, ...act.map(plate))) {
+    const out = join(dir, `${p}c.jpg`);
+    {
       const pairs = await Promise.all(
         act.flatMap(m => [f16(plate(m), `${t}cc${m}.f16`), f16(far(m), `${t}cd${m}.f16`)])
       );
@@ -149,9 +143,8 @@ async function post(r, room, p) {
       const tiles = `tile=${across}x${Math.ceil((count * 2) / across)}`;
       await jpeg("rgb24", w, h, `${t}cast.rgb`, out, 3, "yuvj420p", "-vf", tiles, "-frames:v", 1);
       for (const q of [...pairs, `${t}cast.rgb`]) rmSync(q);
-      writeFileSync(note, JSON.stringify({ x, y, w, h, count, across, n: size, first: Math.round(lens * 10000) }));
+      entry.cast = { x, y, w, h, count, across, n: size, first: Math.round(lens * 10000) };
     }
-    entry.cast = JSON.parse(readFileSync(note));
   }
   return entry;
 }
